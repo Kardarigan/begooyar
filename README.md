@@ -24,9 +24,9 @@ A minimalist, Persian-first anonymous messaging app.
 
 - **Frontend**: Vanilla HTML5, CSS3 (custom glass design), JavaScript (BegooYar class)
 - **Backend**: Node.js + built-in HTTP server
-- **Database**: Simple but powerful `messages.json` with in-memory indexes (fast af)
+- **Database**: SQLite through the built-in `node:sqlite` module
 - **Fonts**: IRANSansX (proper Persian support)
-- **No bloat** - Zero frameworks, pure power
+- **No bloat** - Zero dependencies, pure power
 
 ---
 
@@ -41,28 +41,29 @@ begoo_yar/
 │   └── fonts/             # IRANSansX
 ├── server/
 │   ├── server.js          # HTTP + API
-│   ├── database.js        # JSON DB with indexes
-│   ├── messages.json      # Your data lives here
+│   ├── database.js        # SQLite queries
+│   ├── begooyar.db        # Your data lives here (auto-created)
+│   ├── messages.json      # Seed data for the first run
 │   └── forbidden.json     # Censorship list
+├── .gitignore
 ├── package.json
-└── export_project.py.py   # Fancy exporter you used
+└── README.md
 ```
 
 ---
 
 ## Quick Start
 
+Requires Node.js 22.13 or newer.
+
 ```bash
 # 1. Clone or go to project folder
 cd begooyar
 
-# 2. Install (if you add more deps later)
-npm install
-
-# 3. Run it
+# 2. Run it
 npm run dev
 # or
-node server/server.js
+npm start
 ```
 
 Open http://localhost:8000 and done. Simple as that, buddy.
@@ -77,6 +78,7 @@ Open http://localhost:8000 and done. Simple as that, buddy.
 - GET /api/search?q=... - Search
 - GET /api/date?day=YYYY-MM-DD - Filter by date
 - POST /api/view - Increment view count
+- GET /api/stats - Totals for messages, replies, views and authors
 
 ---
 
@@ -91,7 +93,8 @@ Clean. Glass. Persian-first. Built like a Jedi lightsaber - elegant, focused, an
 - **Rate limiting** (3s cooldown)
 - **XSS protection**
 - **Forbidden words auto-censor**
-- **JSON file DB** (easy backup & restore)
+- **Parameterized SQL queries**
+- **SQLite DB** (stop the server, then copy `begooyar.db` to back up)
 
 ---
 
@@ -101,7 +104,6 @@ Clean. Glass. Persian-first. Built like a Jedi lightsaber - elegant, focused, an
 - Image upload (with limits)
 - Export messages as PDF
 - Docker support
-- Migrate to a real database (MongoDB/PostgreSQL) when scaling
 
 ---
 
