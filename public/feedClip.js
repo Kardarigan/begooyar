@@ -1,6 +1,7 @@
 class FeedClip {
   // ========== STATE ==========
   constructor() {
+    this.container = document.querySelector(".feed-container");
     this.header = document.querySelector(".feed-header");
     this.targets = [
       document.getElementById("feed"),
@@ -18,8 +19,26 @@ class FeedClip {
   }
 
   // ========== CLIPPING ==========
-  // Hide everything that scrolls above the bottom edge of the header
   update() {
+    this.clipContainer();
+    this.clipContent();
+  }
+
+  // Hide the part of the container that scrolls above the header
+  clipContainer() {
+    const offset =
+      this.header.getBoundingClientRect().top -
+      this.container.getBoundingClientRect().top;
+    const radius = getComputedStyle(this.header).borderTopLeftRadius;
+
+    this.container.style.clipPath =
+      offset > this.container.clientTop
+        ? `inset(${offset}px 0 0 0 round ${radius} ${radius} 0 0)`
+        : "";
+  }
+
+  // Hide everything that scrolls above the bottom edge of the header
+  clipContent() {
     const edge = this.header.getBoundingClientRect().bottom;
 
     this.targets.forEach((el) => {
