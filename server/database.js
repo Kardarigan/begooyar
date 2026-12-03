@@ -1,135 +1,174 @@
 const fs = require("fs");
-const { DatabaseSync } = require("node:sqlite");
+const path = require("path");
+const { createClient } = require("@libsql/client");
+
+const LOCAL_FILE = path.join(__dirname, "begooyar.db");
 
 class SqliteDatabase {
-  constructor(filePath, seedPath) {
-    this.filePath = filePath;
-    this.db = new DatabaseSync(filePath);
-    this.db.exec("PRAGMA journal_mode = WAL");
-    this.db.exec("PRAGMA foreign_keys = ON");
-    this.createTables();
-    this.seed(seedPath);
+  constructor(seedPath) {
+    this.seedPath = seedPath;
+    this.url = process.env.TURSO_DATABASE_URL || `file:${LOCAL_FILE}`;
+    this.client = null;
+    this.ready = null;
   }
 
   // ============ SETUP METHODS ============
 
-  createTables() {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS messages (
-        id        TEXT PRIMARY KEY,
-        text      TEXT NOT NULL,
-        author    TEXT NOT NULL,
-        timestamp TEXT NOT NULL,
-        views     INTEGER NOT NULL DEFAULT 0
-      );
+  // Connect once and reuse the same promise
+  init() {
+    if (!this.ready) {
+      this.ready = this.connect().catch((error) => {
+        this.ready = null;
+        throw error;
+      });
+    }
+    return this.ready;
+  }
 
-      CREATE TABLE IF NOT EXISTS replies (
-        id        TEXT PRIMARY KEY,
-        messageId TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-        text      TEXT NOT NULL,
-        author    TEXT NOT NULL,
-        timestamp TEXT NOT NULL
-      );
+  async connect() {
+    if (process.env.VERCEL && !process.env.TURSO_DATABASE_URL) {
+      throw new Error("TURSO_DATABASE_URL is not set");
+    }
 
-      CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
-      CREATE INDEX IF NOT EXISTS idx_replies_message ON replies(messageId);
-    `);
+    this.client = createClient({
+      url: this.url,
+      authToken: process.env.TURSO_AUTH_TOKEN,
+    });
+
+    await this.createTables();
+    await this.seed();
+  }
+
+  async createTables() {
+    await this.client.batch(
+      [
+        `CREATE TABLE IF NOT EXISTS messages (
+          id        TEXT PRIMARY KEY,
+          text      TEXT NOT NULL,
+          author    TEXT NOT NULL,
+          timestamp TEXT NOT NULL,
+          views     INTEGER NOT NULL DEFAULT 0
+        )`,
+        `CREATE TABLE IF NOT EXISTS replies (
+          id        TEXT PRIMARY KEY,
+          messageId TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          text      TEXT NOT NULL,
+          author    TEXT NOT NULL,
+          timestamp TEXT NOT NULL
+        )`,
+        "CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp)",
+        "CREATE INDEX IF NOT EXISTS idx_replies_message ON replies(messageId)",
+      ],
+      "write",
+    );
   }
 
   // Load data from file
-  seed(seedPath) {
-    if (this.getMessageCount() > 0 || !fs.existsSync(seedPath)) return;
+  async seed() {
+    if ((await this.countMessages()) > 0 || !fs.existsSync(this.seedPath)) {
+      return;
+    }
 
-    const { messages = [] } = JSON.parse(fs.readFileSync(seedPath, "utf8"));
-
-    const addMessage = this.db.prepare(
-      "INSERT OR IGNORE INTO messages (id, text, author, timestamp, views) VALUES (?, ?, ?, ?, ?)",
-    );
-    const addReply = this.db.prepare(
-      "INSERT OR IGNORE INTO replies (id, messageId, text, author, timestamp) VALUES (?, ?, ?, ?, ?)",
+    const { messages = [] } = JSON.parse(
+      fs.readFileSync(this.seedPath, "utf8"),
     );
 
-    this.db.exec("BEGIN");
-    try {
-      messages.forEach((msg) => {
-        addMessage.run(
-          msg.id,
-          msg.text,
-          msg.author,
-          msg.timestamp,
-          msg.views || 0,
-        );
+    const statements = [];
 
-        (msg.replies || []).forEach((reply) => {
-          addReply.run(
-            reply.id,
-            msg.id,
-            reply.text,
-            reply.author,
-            reply.timestamp,
-          );
+    messages.forEach((msg) => {
+      statements.push({
+        sql: "INSERT OR IGNORE INTO messages (id, text, author, timestamp, views) VALUES (?, ?, ?, ?, ?)",
+        args: [msg.id, msg.text, msg.author, msg.timestamp, msg.views || 0],
+      });
+
+      (msg.replies || []).forEach((reply) => {
+        statements.push({
+          sql: "INSERT OR IGNORE INTO replies (id, messageId, text, author, timestamp) VALUES (?, ?, ?, ?, ?)",
+          args: [reply.id, msg.id, reply.text, reply.author, reply.timestamp],
         });
       });
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
+    });
+
+    if (statements.length > 0) {
+      await this.client.batch(statements, "write");
     }
   }
 
+  async countMessages() {
+    const result = await this.client.execute(
+      "SELECT COUNT(*) AS total FROM messages",
+    );
+    return result.rows[0].total;
+  }
+
+  async query(sql, args = []) {
+    await this.init();
+    return this.client.execute({ sql, args });
+  }
+
   // Attach replies to each message
-  withReplies(messages) {
-    const getReplies = this.db.prepare(
-      "SELECT id, text, author, timestamp FROM replies WHERE messageId = ? ORDER BY timestamp, rowid",
+  async withReplies(messages) {
+    if (messages.length === 0) return [];
+
+    const placeholders = messages.map(() => "?").join(", ");
+    const { rows } = await this.query(
+      `SELECT id, messageId, text, author, timestamp FROM replies
+       WHERE messageId IN (${placeholders})
+       ORDER BY timestamp, rowid`,
+      messages.map((msg) => msg.id),
     );
 
     return messages.map((msg) => ({
       ...msg,
-      replies: getReplies.all(msg.id),
+      replies: rows
+        .filter((reply) => reply.messageId === msg.id)
+        .map(({ id, text, author, timestamp }) => ({
+          id,
+          text,
+          author,
+          timestamp,
+        })),
     }));
   }
 
   // ============ QUERY METHODS ============
 
   // Get messages with pagination (newst first)
-  getMessages(offset = 0, limit = 20) {
-    const rows = this.db
-      .prepare(
-        "SELECT * FROM messages ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
-      )
-      .all(limit, offset);
+  async getMessages(offset = 0, limit = 20) {
+    const { rows } = await this.query(
+      "SELECT * FROM messages ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
+      [limit, offset],
+    );
 
     return this.withReplies(rows);
   }
 
   // Search messages
-  searchMessages(query, offset = 0, limit = 20) {
+  async searchMessages(query, offset = 0, limit = 20) {
     const searchTerm = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
 
     // Sort by newest first
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM messages
-         WHERE text LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\'
-         ORDER BY timestamp DESC, id DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .all(searchTerm, searchTerm, limit, offset);
+    const { rows } = await this.query(
+      `SELECT * FROM messages
+       WHERE text LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\'
+       ORDER BY timestamp DESC, id DESC
+       LIMIT ? OFFSET ?`,
+      [searchTerm, searchTerm, limit, offset],
+    );
 
     return this.withReplies(rows);
   }
 
   // Get messages by date
-  getMessagesByDate(dateStr, offset = 0, limit = 50) {
+  async getMessagesByDate(dateStr, offset = 0, limit = 50) {
     // Sort by newest first
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM messages
-         WHERE timestamp >= ? AND timestamp < ?
-         ORDER BY timestamp DESC, id DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .all(`${dateStr}T`, `${dateStr}U`, limit, offset);
+    const { rows } = await this.query(
+      `SELECT * FROM messages
+       WHERE timestamp >= ? AND timestamp < ?
+       ORDER BY timestamp DESC, id DESC
+       LIMIT ? OFFSET ?`,
+      [`${dateStr}T`, `${dateStr}U`, limit, offset],
+    );
 
     return this.withReplies(rows);
   }
@@ -137,7 +176,7 @@ class SqliteDatabase {
   // ============ MUTATION METHODS ============
 
   // Insert a new message
-  insertMessage(message) {
+  async insertMessage(message) {
     const newMessage = {
       ...message,
       replies: [],
@@ -145,84 +184,76 @@ class SqliteDatabase {
       timestamp: message.timestamp || new Date().toISOString(),
     };
 
-    this.db
-      .prepare(
-        "INSERT INTO messages (id, text, author, timestamp) VALUES (?, ?, ?, ?)",
-      )
-      .run(
-        newMessage.id,
-        newMessage.text,
-        newMessage.author,
-        newMessage.timestamp,
-      );
+    await this.query(
+      "INSERT INTO messages (id, text, author, timestamp) VALUES (?, ?, ?, ?)",
+      [newMessage.id, newMessage.text, newMessage.author, newMessage.timestamp],
+    );
 
     return newMessage;
   }
 
   // Insert a reply to a message
-  insertReply(messageId, reply) {
-    const message = this.db
-      .prepare("SELECT id FROM messages WHERE id = ?")
-      .get(messageId);
-    if (!message) return null;
+  async insertReply(messageId, reply) {
+    const { rows } = await this.query("SELECT id FROM messages WHERE id = ?", [
+      messageId,
+    ]);
+    if (rows.length === 0) return null;
 
     const newReply = {
       ...reply,
       timestamp: reply.timestamp || new Date().toISOString(),
     };
 
-    this.db
-      .prepare(
-        "INSERT INTO replies (id, messageId, text, author, timestamp) VALUES (?, ?, ?, ?, ?)",
-      )
-      .run(
+    await this.query(
+      "INSERT INTO replies (id, messageId, text, author, timestamp) VALUES (?, ?, ?, ?, ?)",
+      [
         newReply.id,
         messageId,
         newReply.text,
         newReply.author,
         newReply.timestamp,
-      );
+      ],
+    );
 
     return newReply;
   }
 
   // Increament view count
-  incrementViews(messageId) {
-    const result = this.db
-      .prepare("UPDATE messages SET views = views + 1 WHERE id = ?")
-      .run(messageId);
+  async incrementViews(messageId) {
+    const result = await this.query(
+      "UPDATE messages SET views = views + 1 WHERE id = ?",
+      [messageId],
+    );
 
-    return result.changes > 0;
+    return result.rowsAffected > 0;
   }
 
   // ============ UTILITY METHODS ============
 
   // Get total message count
-  getMessageCount() {
-    return this.db.prepare("SELECT COUNT(*) AS total FROM messages").get()
-      .total;
+  async getMessageCount() {
+    await this.init();
+    return this.countMessages();
   }
 
   // Get statistics
-  getStats() {
-    return {
-      ...this.db
-        .prepare(
-          `SELECT
-             COUNT(*) AS totalMessages,
-             COALESCE(SUM(views), 0) AS totalViews,
-             COUNT(DISTINCT author) AS uniqueAuthors,
-             (SELECT COUNT(*) FROM replies) AS totalReplies
-           FROM messages`,
-        )
-        .get(),
-    };
+  async getStats() {
+    const { rows } = await this.query(
+      `SELECT
+         COUNT(*) AS totalMessages,
+         COALESCE(SUM(views), 0) AS totalViews,
+         COUNT(DISTINCT author) AS uniqueAuthors,
+         (SELECT COUNT(*) FROM replies) AS totalReplies
+       FROM messages`,
+    );
+
+    return rows[0];
   }
 
   // Get database size
   getSize() {
     try {
-      const stats = fs.statSync(this.filePath);
+      const stats = fs.statSync(LOCAL_FILE);
       return stats.size;
     } catch {
       return 0;
@@ -230,7 +261,7 @@ class SqliteDatabase {
   }
 
   close() {
-    this.db.close();
+    if (this.client) this.client.close();
   }
 }
 

@@ -7,7 +7,6 @@ const SqliteDatabase = require("./database");
 
 // ============ CONFIG ============
 const PORT = process.env.PORT || 8000;
-const DB_FILE = process.env.DB_FILE || path.join(__dirname, "begooyar.db");
 const SEED_FILE = path.join(__dirname, "messages.json");
 const FORBIDDEN_FILE = path.join(__dirname, "forbidden.json");
 const PUBLIC_DIR = path.join(__dirname, "../public");
@@ -22,7 +21,7 @@ const CONTENT_TYPES = {
 };
 
 // Initialize database
-const db = new SqliteDatabase(DB_FILE, SEED_FILE);
+const db = new SqliteDatabase(SEED_FILE);
 
 // Rate limiting
 const rateLimit = new Map();
@@ -87,9 +86,17 @@ function cleanRateLimit() {
   }
 }
 
-setInterval(cleanRateLimit, RATE_LIMIT_WINDOW);
+setInterval(cleanRateLimit, RATE_LIMIT_WINDOW).unref();
 
 // ============ HTTP HELPERS ============
+
+function getClientIP(req) {
+  const forwarded = req.headers["x-forwarded-for"];
+  if (process.env.VERCEL && forwarded) {
+    return forwarded.split(",")[0].trim();
+  }
+  return req.socket.remoteAddress;
+}
 
 function sendJson(res, status, payload) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
@@ -98,6 +105,12 @@ function sendJson(res, status, payload) {
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
+    // Vercel parses the body before the handler runs
+    if (req.body !== undefined) {
+      resolve(req.body || {});
+      return;
+    }
+
     const chunks = [];
     let size = 0;
 
@@ -168,9 +181,8 @@ function serveFile(res, pathname) {
 
 // ============ ROUTER ============
 
-// Create server
-const server = http.createServer(async (req, res) => {
-  const clientIP = req.socket.remoteAddress;
+async function handleRequest(req, res) {
+  const clientIP = getClientIP(req);
 
   // CORS headers
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -193,21 +205,23 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    await db.init();
+
     // API endpoints
     if (route === "GET /api/messages") {
-      handleGetMessages(res, searchParams);
+      await handleGetMessages(res, searchParams);
     } else if (route === "POST /api/message") {
       await handlePostMessage(req, res, clientIP);
     } else if (route === "POST /api/reply") {
       await handlePostReply(req, res, clientIP);
     } else if (route === "GET /api/search") {
-      handleSearch(res, searchParams);
+      await handleSearch(res, searchParams);
     } else if (route === "GET /api/date") {
-      handleDateFilter(res, searchParams);
+      await handleDateFilter(res, searchParams);
     } else if (route === "POST /api/view") {
       await handleIncrementView(req, res);
     } else if (route === "GET /api/stats") {
-      sendJson(res, 200, db.getStats());
+      sendJson(res, 200, await db.getStats());
     } else {
       sendJson(res, 404, { error: "Not found" });
     }
@@ -215,14 +229,17 @@ const server = http.createServer(async (req, res) => {
     console.error("Request error:", error);
     sendJson(res, 500, { error: "یه مشکلی پیش اومد" });
   }
-});
+}
+
+// Create server
+const server = http.createServer(handleRequest);
 
 // ============ API HANDLERS ============
 
 // API Handlers
-function handleGetMessages(res, params) {
+async function handleGetMessages(res, params) {
   const { offset, limit } = getPagination(params);
-  sendJson(res, 200, db.getMessages(offset, limit));
+  sendJson(res, 200, await db.getMessages(offset, limit));
 }
 
 async function handlePostMessage(req, res, clientIP) {
@@ -253,7 +270,7 @@ async function handlePostMessage(req, res, clientIP) {
     return;
   }
 
-  const newMessage = db.insertMessage({
+  const newMessage = await db.insertMessage({
     id: createId(),
     text: censorText(text),
     author: censorText(author) || "ناشناس",
@@ -290,7 +307,7 @@ async function handlePostReply(req, res, clientIP) {
     return;
   }
 
-  const newReply = db.insertReply(replyData.messageId, {
+  const newReply = await db.insertReply(replyData.messageId, {
     id: createId(),
     text: censorText(text),
     author: censorText(author) || "ناشناس",
@@ -305,7 +322,7 @@ async function handlePostReply(req, res, clientIP) {
   sendJson(res, 201, newReply);
 }
 
-function handleSearch(res, params) {
+async function handleSearch(res, params) {
   const query = (params.get("q") || "").trim();
   const { offset, limit } = getPagination(params);
 
@@ -314,10 +331,10 @@ function handleSearch(res, params) {
     return;
   }
 
-  sendJson(res, 200, db.searchMessages(query, offset, limit));
+  sendJson(res, 200, await db.searchMessages(query, offset, limit));
 }
 
-function handleDateFilter(res, params) {
+async function handleDateFilter(res, params) {
   const dateStr = params.get("day") || "";
   const { offset, limit } = getPagination(params);
 
@@ -326,7 +343,7 @@ function handleDateFilter(res, params) {
     return;
   }
 
-  sendJson(res, 200, db.getMessagesByDate(dateStr, offset, limit));
+  sendJson(res, 200, await db.getMessagesByDate(dateStr, offset, limit));
 }
 
 async function handleIncrementView(req, res) {
@@ -334,7 +351,7 @@ async function handleIncrementView(req, res) {
     const { id } = await readJsonBody(req);
     if (typeof id !== "string") throw new Error("Invalid id");
 
-    const found = db.incrementViews(id);
+    const found = await db.incrementViews(id);
     res.writeHead(found ? 200 : 404);
     res.end();
   } catch (error) {
@@ -345,32 +362,42 @@ async function handleIncrementView(req, res) {
 
 // ============ LIFECYCLE ============
 
-server.on("error", (error) => {
-  if (error.code === "EADDRINUSE") {
-    console.error(`Port ${PORT} is already in use. Try another PORT.`);
-    process.exit(1);
-  }
-  throw error;
-});
-
-// Start server
-server.listen(PORT, () => {
-  console.log(`♥ Server running at http://localhost:${PORT}`);
-  console.log(`♦ Database: ${DB_FILE}`);
-  console.log(`♣ Messages loaded: ${db.getMessageCount()}`);
-  console.log(`♠ Database size: ${(db.getSize() / 1024).toFixed(2)} KB`);
-});
-
-// Graceful shutdown
-function shutdown() {
-  console.log("\nShutting down gracefully...");
-  server.close(() => {
-    db.close();
-    console.log("Server closed");
-    process.exit(0);
+function startServer() {
+  server.on("error", (error) => {
+    if (error.code === "EADDRINUSE") {
+      console.error(`Port ${PORT} is already in use. Try another PORT.`);
+      process.exit(1);
+    }
+    throw error;
   });
-  server.closeAllConnections();
+
+  // Start server
+  server.listen(PORT, async () => {
+    console.log(`♥ Server running at http://localhost:${PORT}`);
+    console.log(`♦ Database: ${db.url}`);
+    try {
+      console.log(`♣ Messages loaded: ${await db.getMessageCount()}`);
+      console.log(`♠ Database size: ${(db.getSize() / 1024).toFixed(2)} KB`);
+    } catch (error) {
+      console.error("Database error:", error);
+    }
+  });
+
+  // Graceful shutdown
+  function shutdown() {
+    console.log("\nShutting down gracefully...");
+    server.close(() => {
+      db.close();
+      console.log("Server closed");
+      process.exit(0);
+    });
+    server.closeAllConnections();
+  }
+
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 }
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+if (require.main === module) startServer();
+
+module.exports = handleRequest;
