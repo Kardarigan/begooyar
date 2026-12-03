@@ -1,118 +1,137 @@
 const fs = require("fs");
-const path = require("path");
+const { DatabaseSync } = require("node:sqlite");
 
-class JsonDatabase {
-  constructor(filePath) {
+class SqliteDatabase {
+  constructor(filePath, seedPath) {
     this.filePath = filePath;
-    this.data = { messages: [] };
-    this.indexes = {
-      byId: new Map(),
-      byDate: new Map(), // date string -> message ids
-      byAuthor: new Map(), // author -> message ids
-    };
-    this.load();
-    this.buildIndexes();
+    this.db = new DatabaseSync(filePath);
+    this.db.exec("PRAGMA journal_mode = WAL");
+    this.db.exec("PRAGMA foreign_keys = ON");
+    this.createTables();
+    this.seed(seedPath);
+  }
+
+  // ============ SETUP METHODS ============
+
+  createTables() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS messages (
+        id        TEXT PRIMARY KEY,
+        text      TEXT NOT NULL,
+        author    TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        views     INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS replies (
+        id        TEXT PRIMARY KEY,
+        messageId TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        text      TEXT NOT NULL,
+        author    TEXT NOT NULL,
+        timestamp TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
+      CREATE INDEX IF NOT EXISTS idx_replies_message ON replies(messageId);
+    `);
   }
 
   // Load data from file
-  load() {
+  seed(seedPath) {
+    if (this.getMessageCount() > 0 || !fs.existsSync(seedPath)) return;
+
+    const { messages = [] } = JSON.parse(fs.readFileSync(seedPath, "utf8"));
+
+    const addMessage = this.db.prepare(
+      "INSERT OR IGNORE INTO messages (id, text, author, timestamp, views) VALUES (?, ?, ?, ?, ?)",
+    );
+    const addReply = this.db.prepare(
+      "INSERT OR IGNORE INTO replies (id, messageId, text, author, timestamp) VALUES (?, ?, ?, ?, ?)",
+    );
+
+    this.db.exec("BEGIN");
     try {
-      const raw = fs.readFileSync(this.filePath, "utf8");
-      this.data = JSON.parse(raw);
-      if (!this.data.messages) this.data.messages = [];
+      messages.forEach((msg) => {
+        addMessage.run(
+          msg.id,
+          msg.text,
+          msg.author,
+          msg.timestamp,
+          msg.views || 0,
+        );
+
+        (msg.replies || []).forEach((reply) => {
+          addReply.run(
+            reply.id,
+            msg.id,
+            reply.text,
+            reply.author,
+            reply.timestamp,
+          );
+        });
+      });
+      this.db.exec("COMMIT");
     } catch (error) {
-      this.data = { messages: [] };
-      this.save();
+      this.db.exec("ROLLBACK");
+      throw error;
     }
   }
 
-  // Force immediate save
-  saveSync() {
-    if (this._saveTimeout) {
-      clearTimeout(this._saveTimeout);
-      this._saveTimeout = null;
-    }
-    fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2));
-  }
+  // Attach replies to each message
+  withReplies(messages) {
+    const getReplies = this.db.prepare(
+      "SELECT id, text, author, timestamp FROM replies WHERE messageId = ? ORDER BY timestamp, rowid",
+    );
 
-  // Build in-memory indexes for faster queries
-  buildIndexes() {
-    this.indexes.byId.clear();
-    this.indexes.byDate.clear();
-    this.indexes.byAuthor.clear();
-
-    this.data.messages.forEach((msg) => {
-      // Index by ID
-      this.indexes.byId.set(msg.id, msg);
-
-      // Index by date (YYYY-MM-DD)
-      const dateKey = msg.timestamp.split("T")[0];
-      if (!this.indexes.byDate.has(dateKey)) {
-        this.indexes.byDate.set(dateKey, []);
-      }
-      this.indexes.byDate.get(dateKey).push(msg);
-
-      // Index by author
-      const authorKey = msg.author.toLowerCase();
-      if (!this.indexes.byAuthor.has(authorKey)) {
-        this.indexes.byAuthor.set(authorKey, []);
-      }
-      this.indexes.byAuthor.get(authorKey).push(msg);
-    });
+    return messages.map((msg) => ({
+      ...msg,
+      replies: getReplies.all(msg.id),
+    }));
   }
 
   // ============ QUERY METHODS ============
 
   // Get messages with pagination (newst first)
   getMessages(offset = 0, limit = 20) {
-    const sorted = [...this.data.messages].sort(
-      (a, b) => new Date(b.timestamp) - new Date(a.timestamp)
-    );
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM messages ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
+      )
+      .all(limit, offset);
 
-    const paginated = sorted.slice(offset, offset + limit);
-
-    return paginated.map((msg) => ({
-      ...msg,
-      replies: msg.replies || [],
-      views: msg.views || 0,
-    }));
+    return this.withReplies(rows);
   }
 
   // Search messages
   searchMessages(query, offset = 0, limit = 20) {
-    const searchTerm = query.toLowerCase();
-
-    const results = this.data.messages.filter(
-      (msg) =>
-        msg.text.toLowerCase().includes(searchTerm) ||
-        msg.author.toLowerCase().includes(searchTerm)
-    );
+    const searchTerm = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
 
     // Sort by newest first
-    results.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE text LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\'
+         ORDER BY timestamp DESC, id DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(searchTerm, searchTerm, limit, offset);
 
-    const paginated = results.slice(offset, offset + limit);
-
-    return paginated.map((msg) => ({
-      ...msg,
-      replies: msg.replies || [],
-      views: msg.views || 0,
-    }));
+    return this.withReplies(rows);
   }
 
   // Get messages by date
   getMessagesByDate(dateStr, offset = 0, limit = 50) {
-    const results = this.indexes.byDate.get(dateStr) || [];
-
     // Sort by newest first
-    results.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-    const paginated = results.slice(offset, offset + limit);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE timestamp >= ? AND timestamp < ?
+         ORDER BY timestamp DESC, id DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(`${dateStr}T`, `${dateStr}U`, limit, offset);
 
-    return paginated.map((msg) => ({
-      ...msg,
-      replies: msg.replies || [],
-      views: msg.views || 0,
-    }));
+    return this.withReplies(rows);
   }
 
   // ============ MUTATION METHODS ============
@@ -126,30 +145,25 @@ class JsonDatabase {
       timestamp: message.timestamp || new Date().toISOString(),
     };
 
-    this.data.messages.push(newMessage);
+    this.db
+      .prepare(
+        "INSERT INTO messages (id, text, author, timestamp) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        newMessage.id,
+        newMessage.text,
+        newMessage.author,
+        newMessage.timestamp,
+      );
 
-    // Updaete indexes
-    this.indexes.byId.set(newMessage.id, newMessage);
-
-    const dateKey = newMessage.timestamp.split("T")[0];
-    if (!this.indexes.byDate.has(dateKey)) {
-      this.indexes.byDate.set(dateKey, []);
-    }
-    this.indexes.byDate.get(dateKey).push(newMessage);
-
-    const authorKey = newMessage.author.toLowerCase();
-    if (!this.indexes.byAuthor.has(authorKey)) {
-      this.indexes.byAuthor.set(authorKey, []);
-    }
-    this.indexes.byAuthor.get(authorKey).push(newMessage);
-
-    this.save();
     return newMessage;
   }
 
   // Insert a reply to a message
   insertReply(messageId, reply) {
-    const message = this.indexes.byId.get(messageId);
+    const message = this.db
+      .prepare("SELECT id FROM messages WHERE id = ?")
+      .get(messageId);
     if (!message) return null;
 
     const newReply = {
@@ -157,53 +171,51 @@ class JsonDatabase {
       timestamp: reply.timestamp || new Date().toISOString(),
     };
 
-    if (!message.replies) {
-      message.replies = [];
-    }
+    this.db
+      .prepare(
+        "INSERT INTO replies (id, messageId, text, author, timestamp) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        newReply.id,
+        messageId,
+        newReply.text,
+        newReply.author,
+        newReply.timestamp,
+      );
 
-    message.replies.push(newReply);
-    this.save();
     return newReply;
   }
 
   // Increament view count
   incrementViews(messageId) {
-    const message = this.indexes.byId.get(messageId);
-    if (message) {
-      message.views = (message.views || 0) + 1;
-      this.save();
-      return true;
-    }
-    return false;
+    const result = this.db
+      .prepare("UPDATE messages SET views = views + 1 WHERE id = ?")
+      .run(messageId);
+
+    return result.changes > 0;
   }
 
   // ============ UTILITY METHODS ============
 
   // Get total message count
   getMessageCount() {
-    return this.data.messages.length;
+    return this.db.prepare("SELECT COUNT(*) AS total FROM messages").get()
+      .total;
   }
 
   // Get statistics
   getStats() {
-    const totalMessages = this.data.messages.length;
-    const totalReplies = this.data.messages.reduce(
-      (sum, msg) => sum + (msg.replies ? msg.replies.length : 0),
-      0
-    );
-    const totalViews = this.data.messages.reduce(
-      (sum, msg) => sum + (msg.views || 0),
-      0
-    );
-
-    const uniqueAuthors = new Set(this.data.messages.map((msg) => msg.author))
-      .size;
-
     return {
-      totalMessages,
-      totalReplies,
-      totalViews,
-      uniqueAuthors,
+      ...this.db
+        .prepare(
+          `SELECT
+             COUNT(*) AS totalMessages,
+             COALESCE(SUM(views), 0) AS totalViews,
+             COUNT(DISTINCT author) AS uniqueAuthors,
+             (SELECT COUNT(*) FROM replies) AS totalReplies
+           FROM messages`,
+        )
+        .get(),
     };
   }
 
@@ -217,13 +229,9 @@ class JsonDatabase {
     }
   }
 
-  // Save data to file (with debouncing for performance)
-  save() {
-    if (this._saveTimeout) clearTimeout(this._saveTimeout);
-    this._saveTimeout = setTimeout(() => {
-      fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2));
-    }, 100);
+  close() {
+    this.db.close();
   }
 }
 
-module.exports = JsonDatabase;
+module.exports = SqliteDatabase;

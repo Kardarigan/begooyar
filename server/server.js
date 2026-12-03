@@ -2,19 +2,33 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
-const url = require("url");
-const JsonDatabase = require("./database");
+const crypto = require("crypto");
+const SqliteDatabase = require("./database");
 
+// ============ CONFIG ============
 const PORT = process.env.PORT || 8000;
-const MESSAGES_FILE = path.join(__dirname, "messages.json");
+const DB_FILE = process.env.DB_FILE || path.join(__dirname, "begooyar.db");
+const SEED_FILE = path.join(__dirname, "messages.json");
 const FORBIDDEN_FILE = path.join(__dirname, "forbidden.json");
+const PUBLIC_DIR = path.join(__dirname, "../public");
+const MAX_BODY_SIZE = 16 * 1024;
+
+const CONTENT_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+};
 
 // Initialize database
-const db = new JsonDatabase(MESSAGES_FILE);
+const db = new SqliteDatabase(DB_FILE, SEED_FILE);
 
 // Rate limiting
 const rateLimit = new Map();
 const RATE_LIMIT_WINDOW = 3000;
+
+// ============ MODERATION ============
 
 // Forbidden words censorship (keep your existing functions)
 function readForbiddenWords() {
@@ -32,7 +46,7 @@ function normalizeWord(str) {
 
 function mask(clean) {
   const visibleCount = Math.max(2, Math.ceil(clean.length * 0.4));
-  const hidden = clean.length - visibleCount;
+  const hidden = Math.max(0, clean.length - visibleCount);
   return clean.slice(0, visibleCount) + "*".repeat(hidden);
 }
 
@@ -47,6 +61,11 @@ function censorText(text) {
     }
     return chunk;
   });
+}
+
+function cleanInput(value) {
+  if (typeof value !== "string") return "";
+  return value.replace(/<[^>]*>?/gm, "").trim();
 }
 
 function checkRateLimit(ip) {
@@ -70,8 +89,67 @@ function cleanRateLimit() {
 
 setInterval(cleanRateLimit, RATE_LIMIT_WINDOW);
 
+// ============ HTTP HELPERS ============
+
+function sendJson(res, status, payload) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(payload));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size <= MAX_BODY_SIZE) chunks.push(chunk);
+    });
+
+    req.on("end", () => {
+      if (size > MAX_BODY_SIZE) {
+        reject(new Error("Body too large"));
+        return;
+      }
+
+      try {
+        const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        resolve(data || {});
+      } catch (error) {
+        reject(error);
+      }
+    });
+
+    req.on("error", reject);
+  });
+}
+
+function getPagination(params) {
+  const offset = parseInt(params.get("offset"), 10) || 0;
+  const limit = parseInt(params.get("limit"), 10) || 20;
+
+  return {
+    offset: Math.max(0, offset),
+    limit: Math.min(Math.max(1, limit), 50),
+  };
+}
+
+function createId() {
+  return Date.now().toString() + crypto.randomBytes(5).toString("hex");
+}
+
 // Static file server
-function serveFile(res, filePath, contentType) {
+function serveFile(res, pathname) {
+  const requested = pathname === "/" ? "/index.html" : pathname;
+  const filePath = path.join(PUBLIC_DIR, requested);
+  const contentType = CONTENT_TYPES[path.extname(filePath)];
+
+  if (!filePath.startsWith(PUBLIC_DIR + path.sep) || !contentType) {
+    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.end("File not found");
+    return;
+  }
+
   fs.readFile(filePath, (err, data) => {
     if (err) {
       res.writeHead(404, { "Content-Type": "text/plain" });
@@ -80,15 +158,18 @@ function serveFile(res, filePath, contentType) {
     }
     res.writeHead(200, {
       "Content-Type": contentType,
-      "Cache-Control": "public, max-age=3600",
+      "Cache-Control": contentType.startsWith("font/")
+        ? "public, max-age=86400"
+        : "no-cache",
     });
     res.end(data);
   });
 }
 
+// ============ ROUTER ============
+
 // Create server
-const server = http.createServer((req, res) => {
-  const parsedUrl = url.parse(req.url, true);
+const server = http.createServer(async (req, res) => {
   const clientIP = req.socket.remoteAddress;
 
   // CORS headers
@@ -102,237 +183,194 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Serve static files
-  if (req.url === "/" || req.url === "/index.html") {
-    serveFile(res, path.join(__dirname, "../public/index.html"), "text/html");
-    return;
-  } else if (req.url === "/style.css") {
-    serveFile(res, path.join(__dirname, "../public/style.css"), "text/css");
-    return;
-  } else if (req.url === "/app.js") {
-    serveFile(
-      res,
-      path.join(__dirname, "../public/app.js"),
-      "application/javascript"
-    );
-    return;
-  } else if (req.url.startsWith("/fonts/")) {
-    const fontPath = path.join(__dirname, "../public", req.url);
-    const ext = path.extname(fontPath);
-    const type =
-      ext === ".woff2"
-        ? "font/woff2"
-        : ext === ".woff"
-        ? "font/woff"
-        : "application/octet-stream";
-    serveFile(res, fontPath, type);
-    return;
-  }
+  try {
+    const { pathname, searchParams } = new URL(`http://localhost${req.url}`);
+    const route = `${req.method} ${pathname}`;
 
-  // API endpoints
-  if (parsedUrl.pathname === "/api/messages") {
-    handleGetMessages(req, res, parsedUrl);
-  } else if (parsedUrl.pathname === "/api/message" && req.method === "POST") {
-    handlePostMessage(req, res, clientIP);
-  } else if (parsedUrl.pathname === "/api/reply" && req.method === "POST") {
-    handlePostReply(req, res, clientIP);
-  } else if (parsedUrl.pathname === "/api/search") {
-    handleSearch(req, res, parsedUrl);
-  } else if (parsedUrl.pathname === "/api/date") {
-    handleDateFilter(req, res, parsedUrl);
-  } else if (parsedUrl.pathname === "/api/view" && req.method === "POST") {
-    handleIncrementView(req, res);
-  } else {
-    res.writeHead(404, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "Not found" }));
+    // Serve static files
+    if (!pathname.startsWith("/api/")) {
+      serveFile(res, pathname);
+      return;
+    }
+
+    // API endpoints
+    if (route === "GET /api/messages") {
+      handleGetMessages(res, searchParams);
+    } else if (route === "POST /api/message") {
+      await handlePostMessage(req, res, clientIP);
+    } else if (route === "POST /api/reply") {
+      await handlePostReply(req, res, clientIP);
+    } else if (route === "GET /api/search") {
+      handleSearch(res, searchParams);
+    } else if (route === "GET /api/date") {
+      handleDateFilter(res, searchParams);
+    } else if (route === "POST /api/view") {
+      await handleIncrementView(req, res);
+    } else if (route === "GET /api/stats") {
+      sendJson(res, 200, db.getStats());
+    } else {
+      sendJson(res, 404, { error: "Not found" });
+    }
+  } catch (error) {
+    console.error("Request error:", error);
+    sendJson(res, 500, { error: "یه مشکلی پیش اومد" });
   }
 });
 
+// ============ API HANDLERS ============
+
 // API Handlers
-function handleGetMessages(req, res, parsedUrl) {
-  const query = parsedUrl.query || {};
-  const offset = parseInt(query.offset) || 0;
-  const limit = parseInt(query.limit) || 20;
-
-  const messages = db.getMessages(offset, limit);
-
-  res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify(messages));
+function handleGetMessages(res, params) {
+  const { offset, limit } = getPagination(params);
+  sendJson(res, 200, db.getMessages(offset, limit));
 }
 
-function handlePostMessage(req, res, clientIP) {
-  if (!checkRateLimit(clientIP)) {
-    res.writeHead(429, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "یکم صبر کن." }));
+async function handlePostMessage(req, res, clientIP) {
+  let postData;
+  try {
+    postData = await readJsonBody(req);
+  } catch (error) {
+    sendJson(res, 400, { error: "Invalid JSON" });
     return;
   }
 
-  let body = "";
-  req.on("data", (chunk) => {
-    body += chunk.toString();
-  });
+  // Validation
+  const text = cleanInput(postData.text);
+  const author = cleanInput(postData.author).slice(0, 50);
 
-  req.on("end", () => {
-    try {
-      const postData = JSON.parse(body);
-
-      // Validation
-      if (!postData.text || postData.text.trim() === "") {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Message text required" }));
-        return;
-      }
-
-      if (postData.text.length > 1000) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({ error: "پیامت طولانیه (حداکثر 1000 کاراکتر)" })
-        );
-        return;
-      }
-
-      const cleanText = postData.text.trim().replace(/<[^>]*>?/gm, "");
-      const censoredText = censorText(cleanText);
-
-      const newMessage = db.insertMessage({
-        id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-        text: censoredText,
-        author: postData.author ? postData.author.trim() : "ناشناس",
-        timestamp: new Date().toISOString(),
-      });
-
-      res.writeHead(201, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(newMessage));
-    } catch (error) {
-      console.error("Post message error:", error);
-      res.writeHead(400, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "Invalid JSON" }));
-    }
-  });
-}
-
-function handlePostReply(req, res, clientIP) {
-  if (!checkRateLimit(clientIP)) {
-    res.writeHead(429, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "یکم صبر کن مگه رباتی؟" }));
+  if (!text) {
+    sendJson(res, 400, { error: "Message text required" });
     return;
   }
 
-  let body = "";
-  req.on("data", (chunk) => {
-    body += chunk.toString();
+  if (text.length > 1000) {
+    sendJson(res, 400, { error: "پیامت طولانیه (حداکثر 1000 کاراکتر)" });
+    return;
+  }
+
+  if (!checkRateLimit(clientIP)) {
+    sendJson(res, 429, { error: "یکم صبر کن." });
+    return;
+  }
+
+  const newMessage = db.insertMessage({
+    id: createId(),
+    text: censorText(text),
+    author: censorText(author) || "ناشناس",
+    timestamp: new Date().toISOString(),
   });
 
-  req.on("end", () => {
-    try {
-      const replyData = JSON.parse(body);
-
-      if (
-        !replyData.messageId ||
-        !replyData.text ||
-        replyData.text.trim() === ""
-      ) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "متن پاسخ الزامی است" }));
-        return;
-      }
-
-      if (replyData.text.length > 400) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "پاسخ خیلی طولانیه" }));
-        return;
-      }
-
-      const cleanedText = replyData.text.trim().replace(/<[^>]*>?/gm, "");
-      const censoredText = censorText(cleanedText);
-
-      const newReply = db.insertReply(replyData.messageId, {
-        id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-        text: censoredText,
-        author: replyData.author ? replyData.author.trim() : "ناشناس",
-        timestamp: new Date().toISOString(),
-      });
-
-      if (!newReply) {
-        res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "پیام پیدا نشد" }));
-        return;
-      }
-
-      res.writeHead(201, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(newReply));
-    } catch (error) {
-      console.error("Post reply error:", error);
-      res.writeHead(400, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "Invalid request" }));
-    }
-  });
+  sendJson(res, 201, newMessage);
 }
 
-function handleSearch(req, res, parsedUrl) {
-  const query = parsedUrl.query.q || "";
-  const offset = parseInt(parsedUrl.query.offset) || 0;
-  const limit = parseInt(parsedUrl.query.limit) || 20;
+async function handlePostReply(req, res, clientIP) {
+  let replyData;
+  try {
+    replyData = await readJsonBody(req);
+  } catch (error) {
+    sendJson(res, 400, { error: "Invalid request" });
+    return;
+  }
+
+  const text = cleanInput(replyData.text);
+  const author = cleanInput(replyData.author).slice(0, 30);
+
+  if (typeof replyData.messageId !== "string" || !text) {
+    sendJson(res, 400, { error: "متن پاسخ الزامی است" });
+    return;
+  }
+
+  if (text.length > 400) {
+    sendJson(res, 400, { error: "پاسخ خیلی طولانیه" });
+    return;
+  }
+
+  if (!checkRateLimit(clientIP)) {
+    sendJson(res, 429, { error: "یکم صبر کن مگه رباتی؟" });
+    return;
+  }
+
+  const newReply = db.insertReply(replyData.messageId, {
+    id: createId(),
+    text: censorText(text),
+    author: censorText(author) || "ناشناس",
+    timestamp: new Date().toISOString(),
+  });
+
+  if (!newReply) {
+    sendJson(res, 404, { error: "پیام پیدا نشد" });
+    return;
+  }
+
+  sendJson(res, 201, newReply);
+}
+
+function handleSearch(res, params) {
+  const query = (params.get("q") || "").trim();
+  const { offset, limit } = getPagination(params);
 
   if (!query) {
-    res.writeHead(400, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "Search query is required" }));
+    sendJson(res, 400, { error: "Search query is required" });
     return;
   }
 
-  const results = db.searchMessages(query, offset, limit);
-  res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify(results));
+  sendJson(res, 200, db.searchMessages(query, offset, limit));
 }
 
-function handleDateFilter(req, res, parsedUrl) {
-  const dateStr = parsedUrl.query.day;
-  const offset = parseInt(parsedUrl.query.offset) || 0;
-  const limit = parseInt(parsedUrl.query.limit) || 20;
+function handleDateFilter(res, params) {
+  const dateStr = params.get("day") || "";
+  const { offset, limit } = getPagination(params);
 
-  if (!dateStr) {
-    res.writeHead(400, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "Date is required" }));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    sendJson(res, 400, { error: "Date is required" });
     return;
   }
 
-  const results = db.getMessagesByDate(dateStr, offset, limit);
-  res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify(results));
+  sendJson(res, 200, db.getMessagesByDate(dateStr, offset, limit));
 }
 
-function handleIncrementView(req, res) {
-  let body = "";
-  req.on("data", (chunk) => (body += chunk));
-  req.on("end", () => {
-    try {
-      const { id } = JSON.parse(body);
-      db.incrementViews(id);
-      res.writeHead(200);
-      res.end();
-    } catch (error) {
-      console.error(error);
-      res.writeHead(400);
-      res.end();
-      return;
-    }
-  });
+async function handleIncrementView(req, res) {
+  try {
+    const { id } = await readJsonBody(req);
+    if (typeof id !== "string") throw new Error("Invalid id");
+
+    const found = db.incrementViews(id);
+    res.writeHead(found ? 200 : 404);
+    res.end();
+  } catch (error) {
+    res.writeHead(400);
+    res.end();
+  }
 }
+
+// ============ LIFECYCLE ============
+
+server.on("error", (error) => {
+  if (error.code === "EADDRINUSE") {
+    console.error(`Port ${PORT} is already in use. Try another PORT.`);
+    process.exit(1);
+  }
+  throw error;
+});
 
 // Start server
 server.listen(PORT, () => {
   console.log(`♥ Server running at http://localhost:${PORT}`);
-  console.log(`♦ Database: ${MESSAGES_FILE}`);
+  console.log(`♦ Database: ${DB_FILE}`);
   console.log(`♣ Messages loaded: ${db.getMessageCount()}`);
   console.log(`♠ Database size: ${(db.getSize() / 1024).toFixed(2)} KB`);
 });
 
 // Graceful shutdown
-process.on("SIGINT", () => {
+function shutdown() {
   console.log("\nShutting down gracefully...");
-  db.saveSync();
   server.close(() => {
+    db.close();
     console.log("Server closed");
     process.exit(0);
   });
-});
+  server.closeAllConnections();
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
