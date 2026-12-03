@@ -6,7 +6,7 @@ A minimalist, Persian-first anonymous messaging app.
 
 ---
 
-## 🌟 Features
+## Features
 
 - **Totally Anonymous Posting** - No accounts, just vibes
 - **Replies & Threading** - Real conversation energy
@@ -20,7 +20,7 @@ A minimalist, Persian-first anonymous messaging app.
 
 ---
 
-## 🛠️ Tech Stack
+## Tech Stack
 
 - **Frontend**: Vanilla HTML5, CSS3 (custom glass design), JavaScript (BegooYar class)
 - **Backend**: Node.js + built-in HTTP server
@@ -30,7 +30,7 @@ A minimalist, Persian-first anonymous messaging app.
 
 ---
 
-## 📂 Project Structure
+## Project Structure
 
 ```bash
 begoo_yar/
@@ -50,7 +50,7 @@ begoo_yar/
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ```bash
 # 1. Clone or go to project folder
@@ -69,7 +69,7 @@ Open http://localhost:8000 and done. Simple as that, buddy.
 
 ---
 
-## 📡 API Endpoints
+## API Endpoints
 
 - GET /api/messages - Latest messages (paginated)
 - POST /api/message - Post new message
@@ -80,13 +80,13 @@ Open http://localhost:8000 and done. Simple as that, buddy.
 
 ---
 
-## 🎨 Design Philosophy
+## Design Philosophy
 
 Clean. Glass. Persian-first. Built like a Jedi lightsaber - elegant, focused, and powerful. Dark mode feels like Mustafar at night, light mode like a snowy Toronto morning 🍁
 
 ---
 
-## 🔒 Security & Moderation
+## Security & Moderation
 
 - **Rate limiting** (3s cooldown)
 - **XSS protection**
@@ -95,7 +95,7 @@ Clean. Glass. Persian-first. Built like a Jedi lightsaber - elegant, focused, an
 
 ---
 
-## 🚧 Future Ideas
+## Future Ideas
 
 - Add user-flagging system
 - Image upload (with limits)
