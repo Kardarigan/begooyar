@@ -8,12 +8,15 @@
     "dev": "node --watch server/server.js"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": "24.x"
   },
   "keywords": [
     "anonymous",
     "messaging",
     "persian"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@libsql/client": "^0.18.0"
+  }
 }
