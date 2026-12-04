@@ -6,5 +6,8 @@
       "includeFiles": "server/*.json"
     }
   },
-  "rewrites": [{ "source": "/api/(.*)", "destination": "/api" }]
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api" },
+    { "source": "/admin", "destination": "/index.html" }
+  ]
 }

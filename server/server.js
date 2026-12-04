@@ -147,6 +147,12 @@ function readJsonBody(req) {
   });
 }
 
+// The admin also gets report counts
+async function sendMessages(req, res, messages) {
+  const payload = isAdmin(req) ? await db.attachReports(messages) : messages;
+  sendJson(res, 200, payload);
+}
+
 function getPagination(params) {
   const offset = parseInt(params.get("offset"), 10) || 0;
   const limit = parseInt(params.get("limit"), 10) || 20;
@@ -163,7 +169,8 @@ function createId() {
 
 // Static file server
 function serveFile(res, pathname) {
-  const requested = pathname === "/" ? "/index.html" : pathname;
+  const isPage = pathname === "/" || pathname === "/admin";
+  const requested = isPage ? "/index.html" : pathname;
   const filePath = path.join(PUBLIC_DIR, requested);
   const contentType = CONTENT_TYPES[path.extname(filePath)];
 
@@ -219,21 +226,22 @@ async function handleRequest(req, res) {
 
     // API endpoints
     if (route === "GET /api/messages") {
-      await handleGetMessages(res, searchParams);
+      await handleGetMessages(req, res, searchParams);
     } else if (route === "GET /api/message") {
-      sendJson(res, 200, await db.getMessage(searchParams.get("id") || ""));
+      const id = searchParams.get("id") || "";
+      await sendMessages(req, res, await db.getMessage(id));
     } else if (route === "POST /api/report") {
       await handleReport(req, res, clientIP);
     } else if (pathname.startsWith("/api/admin/")) {
-      await handleAdmin(req, res, route, clientIP);
+      await handleAdmin(req, res, route, searchParams, clientIP);
     } else if (route === "POST /api/message") {
       await handlePostMessage(req, res, clientIP);
     } else if (route === "POST /api/reply") {
       await handlePostReply(req, res, clientIP);
     } else if (route === "GET /api/search") {
-      await handleSearch(res, searchParams);
+      await handleSearch(req, res, searchParams);
     } else if (route === "GET /api/date") {
-      await handleDateFilter(res, searchParams);
+      await handleDateFilter(req, res, searchParams);
     } else if (route === "POST /api/view") {
       await handleIncrementView(req, res);
     } else if (route === "GET /api/stats") {
@@ -253,9 +261,9 @@ const server = http.createServer(handleRequest);
 // ============ API HANDLERS ============
 
 // API Handlers
-async function handleGetMessages(res, params) {
+async function handleGetMessages(req, res, params) {
   const { offset, limit } = getPagination(params);
-  sendJson(res, 200, await db.getMessages(offset, limit));
+  await sendMessages(req, res, await db.getMessages(offset, limit));
 }
 
 async function handlePostMessage(req, res, clientIP) {
@@ -338,7 +346,7 @@ async function handlePostReply(req, res, clientIP) {
   sendJson(res, 201, newReply);
 }
 
-async function handleSearch(res, params) {
+async function handleSearch(req, res, params) {
   const query = (params.get("q") || "").trim();
   const { offset, limit } = getPagination(params);
 
@@ -347,10 +355,10 @@ async function handleSearch(res, params) {
     return;
   }
 
-  sendJson(res, 200, await db.searchMessages(query, offset, limit));
+  await sendMessages(req, res, await db.searchMessages(query, offset, limit));
 }
 
-async function handleDateFilter(res, params) {
+async function handleDateFilter(req, res, params) {
   // The browser sends where the chosen day starts and ends
   const from = new Date(params.get("from") || "");
   const to = new Date(params.get("to") || "");
@@ -361,16 +369,14 @@ async function handleDateFilter(res, params) {
     return;
   }
 
-  sendJson(
-    res,
-    200,
-    await db.getMessagesByDate(
-      from.toISOString(),
-      to.toISOString(),
-      offset,
-      limit
-    )
+  const messages = await db.getMessagesByDate(
+    from.toISOString(),
+    to.toISOString(),
+    offset,
+    limit
   );
+
+  await sendMessages(req, res, messages);
 }
 
 async function handleIncrementView(req, res) {
@@ -416,20 +422,28 @@ async function handleReport(req, res, clientIP) {
   sendJson(res, 201, { ok: true });
 }
 
-async function handleAdmin(req, res, route, clientIP) {
+async function handleAdmin(req, res, route, params, clientIP) {
   if (!isAdmin(req)) {
     const allowed = checkRateLimit(`admin:${clientIP}`);
     sendJson(res, allowed ? 401 : 429, { error: "Unauthorized" });
     return;
   }
 
-  if (route === "GET /api/admin/reports") {
-    sendJson(res, 200, await db.getReports());
+  if (route === "GET /api/admin/check") {
+    sendJson(res, 200, { ok: true });
+  } else if (route === "GET /api/admin/reported") {
+    const { offset, limit } = getPagination(params);
+    const messages = await db.getReportedMessages(offset, limit);
+    await sendMessages(req, res, messages);
   } else if (route === "POST /api/admin/delete") {
     const deleted = await db.deleteItem(await readId(req));
     sendJson(res, deleted ? 200 : 404, { ok: deleted });
   } else if (route === "POST /api/admin/dismiss") {
     await db.dismissReports(await readId(req));
+    sendJson(res, 200, { ok: true });
+  } else if (route === "POST /api/admin/pin") {
+    const { id, pinned } = await readJsonBody(req);
+    await db.setPinned(String(id), Boolean(pinned));
     sendJson(res, 200, { ok: true });
   } else {
     sendJson(res, 404, { error: "Not found" });

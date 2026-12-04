@@ -3,6 +3,9 @@ const path = require("path");
 const { createClient } = require("@libsql/client");
 
 const LOCAL_FILE = path.join(__dirname, "begooyar.db");
+const SELECT_MESSAGES = `SELECT messages.*,
+  EXISTS (SELECT 1 FROM pins WHERE pins.messageId = messages.id) AS pinned
+  FROM messages`;
 
 class SqliteDatabase {
   constructor(seedPath) {
@@ -61,6 +64,10 @@ class SqliteDatabase {
           reporter  TEXT NOT NULL,
           timestamp TEXT NOT NULL,
           PRIMARY KEY (itemId, reporter)
+        )`,
+        `CREATE TABLE IF NOT EXISTS pins (
+          messageId TEXT PRIMARY KEY,
+          pinnedAt  TEXT NOT NULL
         )`,
         "CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp)",
         "CREATE INDEX IF NOT EXISTS idx_replies_message ON replies(messageId)",
@@ -142,7 +149,10 @@ class SqliteDatabase {
   // Get messages with pagination (newst first)
   async getMessages(offset = 0, limit = 20) {
     const { rows } = await this.query(
-      "SELECT * FROM messages ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
+      `${SELECT_MESSAGES}
+       ORDER BY (SELECT pinnedAt FROM pins WHERE pins.messageId = messages.id) DESC,
+         timestamp DESC, id DESC
+       LIMIT ? OFFSET ?`,
       [limit, offset]
     );
 
@@ -151,9 +161,7 @@ class SqliteDatabase {
 
   // Get a single message
   async getMessage(id) {
-    const { rows } = await this.query("SELECT * FROM messages WHERE id = ?", [
-      id,
-    ]);
+    const { rows } = await this.query(`${SELECT_MESSAGES} WHERE id = ?`, [id]);
 
     return this.withReplies(rows);
   }
@@ -164,7 +172,7 @@ class SqliteDatabase {
 
     // Sort by newest first
     const { rows } = await this.query(
-      `SELECT * FROM messages
+      `${SELECT_MESSAGES}
        WHERE text LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\'
        ORDER BY timestamp DESC, id DESC
        LIMIT ? OFFSET ?`,
@@ -178,7 +186,7 @@ class SqliteDatabase {
   async getMessagesByDate(from, to, offset = 0, limit = 50) {
     // Sort by newest first
     const { rows } = await this.query(
-      `SELECT * FROM messages
+      `${SELECT_MESSAGES}
        WHERE timestamp >= ? AND timestamp < ?
        ORDER BY timestamp DESC, id DESC
        LIMIT ? OFFSET ?`,
@@ -261,23 +269,50 @@ class SqliteDatabase {
     return true;
   }
 
-  // Most reported first
-  async getReports() {
+  // Messages that were reported or have a reported reply
+  async getReportedMessages(offset = 0, limit = 20) {
     const { rows } = await this.query(
-      `SELECT items.id, items.type, items.text, items.author,
-              COUNT(*) AS total
-       FROM reports
-       JOIN (
-         SELECT id, 'message' AS type, text, author FROM messages
-         UNION ALL
-         SELECT id, 'reply' AS type, text, author FROM replies
-       ) AS items ON items.id = reports.itemId
-       GROUP BY items.id, items.type, items.text, items.author
-       ORDER BY total DESC, MAX(reports.timestamp) DESC
-       LIMIT 100`
+      `${SELECT_MESSAGES}
+       WHERE id IN (SELECT itemId FROM reports)
+         OR id IN (
+           SELECT messageId FROM replies
+           WHERE id IN (SELECT itemId FROM reports)
+         )
+       ORDER BY timestamp DESC, id DESC
+       LIMIT ? OFFSET ?`,
+      [limit, offset]
     );
 
-    return rows;
+    return this.withReplies(rows);
+  }
+
+  // Add report counts to messages and replies
+  async attachReports(messages) {
+    const { rows } = await this.query(
+      "SELECT itemId, COUNT(*) AS total FROM reports GROUP BY itemId"
+    );
+    const totals = new Map(rows.map((row) => [row.itemId, row.total]));
+
+    return messages.map((msg) => ({
+      ...msg,
+      reports: totals.get(msg.id) || 0,
+      replies: msg.replies.map((reply) => ({
+        ...reply,
+        reports: totals.get(reply.id) || 0,
+      })),
+    }));
+  }
+
+  async setPinned(messageId, pinned) {
+    if (!pinned) {
+      await this.query("DELETE FROM pins WHERE messageId = ?", [messageId]);
+      return;
+    }
+
+    await this.query(
+      "INSERT OR REPLACE INTO pins (messageId, pinnedAt) SELECT id, ? FROM messages WHERE id = ?",
+      [new Date().toISOString(), messageId]
+    );
   }
 
   async dismissReports(itemId) {
@@ -298,6 +333,7 @@ class SqliteDatabase {
           args: [id, id],
         },
         { sql: "DELETE FROM messages WHERE id = ?", args: [id] },
+        { sql: "DELETE FROM pins WHERE messageId = ?", args: [id] },
       ],
       "write"
     );
