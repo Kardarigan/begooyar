@@ -11,6 +11,8 @@ class BegooYar {
     this.currentSearchTerm = "";
     this.currentDate = "";
     this.totalLoaded = 0;
+    this.sharedId = new URLSearchParams(window.location.search).get("m");
+    this.draftKey = "begooyar-draft";
 
     this.init();
   }
@@ -20,6 +22,7 @@ class BegooYar {
     this.cacheElements();
     this.bindEvents();
     this.loadTheme();
+    this.restoreDraft();
     this.loadMessages(true);
   }
 
@@ -115,10 +118,23 @@ class BegooYar {
         const text = copyBtn.dataset.copyText;
         if (text) this.copyToClipboard(text);
       }
+
+      const reportBtn = e.target.closest(".report-reply-btn");
+      if (reportBtn) {
+        e.stopPropagation();
+        this.reportItem(reportBtn.dataset.id);
+      }
     });
 
     // Load More
-    this.loadMoreBtn.addEventListener("click", () => this.loadMoreMessages());
+    this.loadMoreBtn.addEventListener("click", () => {
+      if (this.sharedId) {
+        this.leaveSharedView();
+        this.loadMessages(true);
+      } else {
+        this.loadMoreMessages();
+      }
+    });
 
     // Back to Top
     this.backToTop.addEventListener("click", () => {
@@ -201,6 +217,32 @@ class BegooYar {
     } else {
       this.charCount.style.color = "";
     }
+
+    this.saveDraft();
+  }
+
+  // ============ DRAFT ===============
+  saveDraft() {
+    try {
+      const text = this.messageInput.value;
+      text
+        ? localStorage.setItem(this.draftKey, text)
+        : localStorage.removeItem(this.draftKey);
+    } catch (error) {
+      console.warn("Draft not saved:", error);
+    }
+  }
+
+  restoreDraft() {
+    try {
+      const draft = localStorage.getItem(this.draftKey);
+      if (!draft) return;
+
+      this.messageInput.value = draft;
+      this.updateCharCount();
+    } catch (error) {
+      console.warn("Draft not restored:", error);
+    }
   }
 
   // ============== API / DATA ===============
@@ -227,12 +269,18 @@ class BegooYar {
 
       let url;
 
-      if (this.isSearching) {
+      if (this.sharedId) {
+        url = `${this.apiBase}/api/message?id=${encodeURIComponent(
+          this.sharedId
+        )}`;
+      } else if (this.isSearching) {
         url = `${this.apiBase}/api/search?q=${encodeURIComponent(
           this.currentSearchTerm
         )}&offset=${this.currentOffset}&limit=${this.limit}`;
       } else if (this.isFilteringByDate) {
-        url = `${this.apiBase}/api/date?day=${this.currentDate}&offset=${this.currentOffset}&limit=${this.limit}`;
+        url = `${this.apiBase}/api/date?${this.getDayRange()}&offset=${
+          this.currentOffset
+        }&limit=${this.limit}`;
       } else {
         url = `${this.apiBase}/api/messages?offset=${this.currentOffset}&limit=${this.limit}`;
       }
@@ -248,7 +296,7 @@ class BegooYar {
 
       if (messages.length === 0) {
         this.hasMore = false;
-        this.loadMore.style.display = "none";
+        this.updateLoadMore();
 
         if (reset) this.showEmptyState();
         return;
@@ -262,9 +310,12 @@ class BegooYar {
 
       this.currentOffset += messages.length;
       this.hasMore = messages.length === this.limit;
-      this.loadMore.style.display = this.hasMore ? "block" : "none";
+      this.updateLoadMore();
 
       this.updateFeedStatus(this.totalLoaded);
+
+      // Open the shared message
+      if (this.sharedId) this.feed.querySelector(".message-card").click();
     } catch (error) {
       console.error("Error loading messages:", error);
       this.showPostError("اشکال درنمایش پیام ها، بعداً بیا.");
@@ -278,6 +329,21 @@ class BegooYar {
 
   async loadMoreMessages() {
     await this.loadMessages();
+  }
+
+  getDayRange() {
+    const [year, month, day] = this.currentDate.split("-").map(Number);
+    const from = new Date(year, month - 1, day).toISOString();
+    const to = new Date(year, month - 1, day + 1).toISOString();
+    return `from=${from}&to=${to}`;
+  }
+
+  updateLoadMore() {
+    this.loadMoreBtn.textContent = this.sharedId
+      ? "همه پیام ها"
+      : "پیام های بیشتر";
+    this.loadMore.style.display =
+      this.sharedId || this.hasMore ? "block" : "none";
   }
 
   // ========= MESSAGE CARD CREATION ==========
@@ -321,6 +387,19 @@ class BegooYar {
         </div>
 
         <div class="card-actions">
+          <button class="action-btn report-btn" title="گزارش">
+            <svg class="icon-regular" viewBox="0 0 24 24">
+              <path d="M5 21V4h11l-2 4 2 4H5" />
+            </svg>
+          </button>
+          <button class="action-btn share-btn" title="اشتراک گذاری">
+            <svg class="icon-regular" viewBox="0 0 24 24">
+              <circle cx="18" cy="5" r="3" />
+              <circle cx="6" cy="12" r="3" />
+              <circle cx="18" cy="19" r="3" />
+              <path d="M8.6 10.5l6.8-4M8.6 13.5l6.8 4" />
+            </svg>
+          </button>
           <button class="action-btn copy-btn" title="کپی پیام">
             <svg class="icon-regular" viewBox="0 0 24 24">
               <rect x="9" y="9" width="13" height="13" rx="2" />
@@ -374,7 +453,8 @@ class BegooYar {
       if (
         e.target.closest(".action-btn") ||
         e.target.closest(".reply-input-container") ||
-        e.target.closest(".copy-reply-btn")
+        e.target.closest(".copy-reply-btn") ||
+        e.target.closest(".report-reply-btn")
       )
         return;
 
@@ -438,6 +518,18 @@ class BegooYar {
       this.copyToClipboard(message.text);
     });
 
+    // Share
+    card.querySelector(".share-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.shareMessage(message.id);
+    });
+
+    // Report
+    card.querySelector(".report-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.reportItem(message.id);
+    });
+
     // Post Reply
     card.querySelector(".reply-btn").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -475,14 +567,23 @@ class BegooYar {
           <span class="reply-author">
             ${this.escapeHtml(reply.author)}
           </span>
-          <button class="copy-reply-btn allunset" data-copy-text="${this.escapeHtml(
-            reply.text
-          ).replace(/"/g, "&quot;")}">
-            <svg class="icon-solid" viewBox="0 0 24 24">
-              <rect x="4" y="4" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2" />
-              <rect x="9" y="9" width="13" height="13" rx="2" fill="currentColor" stroke="none" />
-            </svg>
-          </button>
+          <div class="reply-tools">
+            <button class="report-reply-btn allunset" title="گزارش" data-id="${this.escapeHtml(
+              reply.id
+            )}">
+              <svg class="icon-regular" viewBox="0 0 24 24">
+                <path d="M5 21V4h11l-2 4 2 4H5" />
+              </svg>
+            </button>
+            <button class="copy-reply-btn allunset" data-copy-text="${this.escapeHtml(
+              reply.text
+            ).replace(/"/g, "&quot;")}">
+              <svg class="icon-solid" viewBox="0 0 24 24">
+                <rect x="4" y="4" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2" />
+                <rect x="9" y="9" width="13" height="13" rx="2" fill="currentColor" stroke="none" />
+              </svg>
+            </button>
+          </div>
         </div>
         <div class="reply-text">${this.escapeHtml(reply.text)}</div>
       </div>
@@ -537,6 +638,7 @@ class BegooYar {
 
       // Reload messages
       if (!this.isSearching && !this.isFilteringByDate) {
+        this.leaveSharedView();
         this.loadMessages(true);
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
@@ -608,6 +710,46 @@ class BegooYar {
     }
   }
 
+  // ========== SHARE & REPORT ==========
+  async shareMessage(id) {
+    const url = `${this.apiBase}/?m=${encodeURIComponent(id)}`;
+
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: "بگویار", url });
+        return;
+      } catch (error) {
+        if (error.name === "AbortError") return;
+      }
+    }
+
+    this.copyToClipboard(url, "لینک پیام کپی شد");
+  }
+
+  leaveSharedView() {
+    if (!this.sharedId) return;
+    this.sharedId = null;
+    window.history.replaceState(null, "", window.location.pathname);
+  }
+
+  async reportItem(id) {
+    if (!window.confirm("این پیام گزارش بشه؟")) return;
+
+    try {
+      const response = await fetch(`${this.apiBase}/api/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+
+      this.showToast("گزارش ثبت شد");
+    } catch (error) {
+      this.showToast(error.message, "error");
+    }
+  }
+
   // ========== SEARCH & FILTERS ==========
   async performSearch() {
     const query = this.searchInput.value.trim();
@@ -617,6 +759,7 @@ class BegooYar {
       return;
     }
 
+    this.leaveSharedView();
     this.isSearching = true;
     this.currentSearchTerm = query;
 
@@ -651,6 +794,7 @@ class BegooYar {
       return;
     }
 
+    this.leaveSharedView();
     this.isSearching = false;
     this.currentSearchTerm = "";
     this.searchInput.value = "";
@@ -716,11 +860,16 @@ class BegooYar {
   }
 
   showEmptyState() {
+    const isFresh =
+      !this.sharedId && !this.isSearching && !this.isFilteringByDate;
+
     this.updateFeedStatus(0);
     this.feed.innerHTML = `
       <div class="empty-state">
-          <h3>همچین پیامی نیست</h3>
-          <p>دنبال یه چیزِ دیگه باش...</p>
+          <h3>${isFresh ? "هنوز پیامی نیست" : "همچین پیامی نیست"}</h3>
+          <p>${
+            isFresh ? "اولین نفر تو باش..." : "دنبال یه چیزِ دیگه باش..."
+          }</p>
       </div>
     `;
   }
@@ -757,7 +906,7 @@ class BegooYar {
     }, 3000);
   }
 
-  async copyToClipboard(text) {
+  async copyToClipboard(text, successMessage = "پیام کپی شد") {
     const cleanText = (text || "").trim();
     try {
       if (navigator.clipboard && window.isSecureContext) {
@@ -774,7 +923,7 @@ class BegooYar {
         textarea.remove();
       }
 
-      this.showToast("پیام کپی شد");
+      this.showToast(successMessage);
     } catch (err) {
       console.error("Failed to copy:", err);
       this.showToast("خطا در کپی کردن", "error");
