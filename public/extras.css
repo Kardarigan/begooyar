@@ -1,0 +1,26 @@
+/* ---------- TEXT DIRECTION ---------- */
+.message-text,
+.reply-text,
+#messageInput:not(:placeholder-shown),
+.reply-textarea:not(:placeholder-shown) {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
+
+/* ---------- KEYBOARD FOCUS ---------- */
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- REDUCED MOTION ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *:not(.loading-spinner),
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
