@@ -13,6 +13,13 @@ class BegooYar {
     this.totalLoaded = 0;
     this.sharedId = new URLSearchParams(window.location.search).get("m");
     this.draftKey = "begooyar-draft";
+    this.adminStorageKey = "begooyar-admin";
+    this.isAdminPage = window.location.pathname === "/admin";
+    this.adminKey = this.isAdminPage
+      ? sessionStorage.getItem(this.adminStorageKey) || ""
+      : "";
+    this.isAdmin = Boolean(this.adminKey);
+    this.isReportedView = false;
 
     this.init();
   }
@@ -23,6 +30,7 @@ class BegooYar {
     this.bindEvents();
     this.loadTheme();
     this.restoreDraft();
+    this.setupAdmin();
     this.loadMessages(true);
   }
 
@@ -58,6 +66,13 @@ class BegooYar {
 
     // Back to Top
     this.backToTop = document.getElementById("backToTop");
+
+    // Admin
+    this.adminLogin = document.getElementById("adminLogin");
+    this.adminForm = document.getElementById("adminForm");
+    this.adminKeyInput = document.getElementById("adminKeyInput");
+    this.logoutBtn = document.getElementById("logoutBtn");
+    this.reportedToggle = document.getElementById("reportedToggle");
   }
 
   bindEvents() {
@@ -124,7 +139,23 @@ class BegooYar {
         e.stopPropagation();
         this.reportItem(reportBtn.dataset.id);
       }
+
+      const adminBtn = e.target.closest("[data-admin]");
+      if (adminBtn) {
+        e.stopPropagation();
+        this.runAdminAction(adminBtn);
+      }
     });
+
+    // Admin
+    this.adminForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      this.login();
+    });
+    this.logoutBtn.addEventListener("click", () => this.logout());
+    this.reportedToggle.addEventListener("click", () =>
+      this.toggleReportedView()
+    );
 
     // Load More
     this.loadMoreBtn.addEventListener("click", () => {
@@ -269,7 +300,9 @@ class BegooYar {
 
       let url;
 
-      if (this.sharedId) {
+      if (this.isReportedView) {
+        url = `${this.apiBase}/api/admin/reported?offset=${this.currentOffset}&limit=${this.limit}`;
+      } else if (this.sharedId) {
         url = `${this.apiBase}/api/message?id=${encodeURIComponent(
           this.sharedId
         )}`;
@@ -285,7 +318,7 @@ class BegooYar {
         url = `${this.apiBase}/api/messages?offset=${this.currentOffset}&limit=${this.limit}`;
       }
 
-      const response = await fetch(url);
+      const response = await fetch(url, { headers: this.getAdminHeaders() });
       if (!response.ok) throw new Error("Failed to load messages");
 
       const messages = await response.json();
@@ -350,12 +383,15 @@ class BegooYar {
   createMessageCard(message) {
     const card = document.createElement("div");
     card.className = "message-card";
+    card.classList.toggle("pinned", Boolean(message.pinned));
+    card.classList.toggle("reported", message.reports > 0);
     card.dataset.id = message.id;
 
     const date = new Date(message.timestamp);
     const formattedDate = this.formatDate(date);
 
     card.innerHTML = `
+    ${this.createBadgesHtml(message)}
     <div class="message-preview collapsed">
       <div class="message-text">${this.escapeHtml(message.text)}</div>
     </div>
@@ -387,11 +423,15 @@ class BegooYar {
         </div>
 
         <div class="card-actions">
-          <button class="action-btn report-btn" title="گزارش">
+          ${
+            this.isAdmin
+              ? ""
+              : `<button class="action-btn report-btn" title="گزارش">
             <svg class="icon-regular" viewBox="0 0 24 24">
               <path d="M5 21V4h11l-2 4 2 4H5" />
             </svg>
-          </button>
+          </button>`
+          }
           <button class="action-btn share-btn" title="اشتراک گذاری">
             <svg class="icon-regular" viewBox="0 0 24 24">
               <circle cx="18" cy="5" r="3" />
@@ -414,6 +454,7 @@ class BegooYar {
           </button>
         </div>
       </div>
+      ${this.isAdmin ? this.createAdminActionsHtml(message) : ""}
     </div>
   
     <div class="replies-section">
@@ -452,9 +493,9 @@ class BegooYar {
     card.addEventListener("click", async (e) => {
       if (
         e.target.closest(".action-btn") ||
+        e.target.closest(".admin-actions") ||
         e.target.closest(".reply-input-container") ||
-        e.target.closest(".copy-reply-btn") ||
-        e.target.closest(".report-reply-btn")
+        e.target.closest(".reply-tools")
       )
         return;
 
@@ -525,7 +566,7 @@ class BegooYar {
     });
 
     // Report
-    card.querySelector(".report-btn").addEventListener("click", (e) => {
+    card.querySelector(".report-btn")?.addEventListener("click", (e) => {
       e.stopPropagation();
       this.reportItem(message.id);
     });
@@ -561,20 +602,28 @@ class BegooYar {
   }
 
   createReplyHtml(reply) {
+    const isReported = reply.reports > 0;
+    const id = this.escapeHtml(reply.id);
+    const reportButton = `<button class="report-reply-btn allunset" title="گزارش" data-id="${id}">
+        <svg class="icon-regular" viewBox="0 0 24 24">
+          <path d="M5 21V4h11l-2 4 2 4H5" />
+        </svg>
+      </button>`;
+    const adminButtons = `${
+      isReported
+        ? `<button class="admin-btn" data-admin="dismiss" data-id="${id}">نگه دار</button>`
+        : ""
+    }<button class="admin-btn danger" data-admin="delete" data-id="${id}">حذف</button>`;
+
     return `
-      <div class="reply-card">
+      <div class="reply-card${isReported ? " reported" : ""}">
+        ${this.createBadgesHtml(reply)}
         <div class="reply-meta">
           <span class="reply-author">
             ${this.escapeHtml(reply.author)}
           </span>
           <div class="reply-tools">
-            <button class="report-reply-btn allunset" title="گزارش" data-id="${this.escapeHtml(
-              reply.id
-            )}">
-              <svg class="icon-regular" viewBox="0 0 24 24">
-                <path d="M5 21V4h11l-2 4 2 4H5" />
-              </svg>
-            </button>
+            ${this.isAdmin ? adminButtons : reportButton}
             <button class="copy-reply-btn allunset" data-copy-text="${this.escapeHtml(
               reply.text
             ).replace(/"/g, "&quot;")}">
@@ -637,6 +686,7 @@ class BegooYar {
       this.showToast("پیامت رفت!");
 
       // Reload messages
+      this.leaveReportedView();
       if (!this.isSearching && !this.isFilteringByDate) {
         this.leaveSharedView();
         this.loadMessages(true);
@@ -750,6 +800,165 @@ class BegooYar {
     }
   }
 
+  // ============ ADMIN ===============
+  async setupAdmin() {
+    if (!this.isAdminPage) return;
+
+    if (!this.isAdmin) {
+      this.adminLogin.hidden = false;
+      this.adminKeyInput.focus();
+      return;
+    }
+
+    this.logoutBtn.hidden = false;
+    this.reportedToggle.hidden = false;
+
+    // Ask for the key again if it no longer works
+    const response = await fetch(`${this.apiBase}/api/admin/check`, {
+      headers: this.getAdminHeaders(),
+    });
+    if (response.status === 401) {
+      sessionStorage.removeItem(this.adminStorageKey);
+      window.location.reload();
+    }
+  }
+
+  getAdminHeaders() {
+    return this.isAdmin ? { Authorization: `Bearer ${this.adminKey}` } : {};
+  }
+
+  async login() {
+    const key = this.adminKeyInput.value.trim();
+
+    try {
+      const response = await fetch(`${this.apiBase}/api/admin/check`, {
+        headers: { Authorization: `Bearer ${key}` },
+      });
+      if (!response.ok) throw new Error("کلید اشتباهه");
+
+      sessionStorage.setItem(this.adminStorageKey, key);
+      window.location.reload();
+    } catch (error) {
+      this.showToast(error.message, "error");
+    }
+  }
+
+  logout() {
+    sessionStorage.removeItem(this.adminStorageKey);
+    window.location.href = "/";
+  }
+
+  createBadgesHtml(item) {
+    const badges = [];
+    if (item.pinned) badges.push('<span class="badge">سنجاق شده</span>');
+    if (item.reports > 0) {
+      badges.push(
+        `<span class="badge danger report-badge">${item.reports} گزارش</span>`
+      );
+    }
+
+    return badges.length
+      ? `<div class="card-badges">${badges.join("")}</div>`
+      : "";
+  }
+
+  createAdminActionsHtml(message) {
+    const id = this.escapeHtml(message.id);
+
+    return `
+      <div class="admin-actions">
+        <button class="admin-btn" data-admin="pin" data-id="${id}" data-pinned="${Boolean(
+      message.pinned
+    )}">${message.pinned ? "برداشتن سنجاق" : "سنجاق"}</button>
+        ${
+          message.reports > 0
+            ? `<button class="admin-btn" data-admin="dismiss" data-id="${id}">نگه دار</button>`
+            : ""
+        }
+        <button class="admin-btn danger" data-admin="delete" data-id="${id}">حذف</button>
+      </div>
+    `;
+  }
+
+  async runAdminAction(button) {
+    const { admin: action, id, pinned } = button.dataset;
+    if (action === "delete" && !window.confirm("برای همیشه حذف بشه؟")) return;
+
+    try {
+      const response = await fetch(`${this.apiBase}/api/admin/${action}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...this.getAdminHeaders(),
+        },
+        body: JSON.stringify({ id, pinned: pinned === "false" }),
+      });
+      if (!response.ok) throw new Error("یه مشکلی پیش اومد");
+
+      const item = button.closest(".reply-card, .message-card");
+
+      if (action === "pin") {
+        this.loadMessages(true);
+      } else if (action === "delete") {
+        this.removeItem(item);
+      } else {
+        item.classList.remove("reported");
+        item.querySelector(".report-badge")?.remove();
+        button.remove();
+      }
+
+      this.showToast("انجام شد");
+    } catch (error) {
+      this.showToast(error.message, "error");
+    }
+  }
+
+  removeItem(item) {
+    const card = item.closest(".message-card");
+    item.remove();
+
+    // A reply was removed
+    if (item !== card) {
+      const count = card.querySelectorAll(".reply-card").length;
+      card.querySelector(".reply-count").textContent = this.formatCount(count);
+      return;
+    }
+
+    this.totalLoaded--;
+    this.currentOffset--;
+
+    if (this.totalLoaded > 0) {
+      this.updateFeedStatus(this.totalLoaded);
+    } else {
+      this.loadMessages(true);
+    }
+  }
+
+  toggleReportedView() {
+    if (this.isReportedView) {
+      this.leaveReportedView();
+    } else {
+      this.leaveSharedView();
+      this.isSearching = false;
+      this.currentSearchTerm = "";
+      this.searchInput.value = "";
+      this.clearSearch.classList.remove("visible");
+      this.isFilteringByDate = false;
+      this.currentDate = "";
+      this.dateFilter.value = "";
+      this.clearDate.classList.remove("visible");
+      this.isReportedView = true;
+      this.reportedToggle.classList.add("active");
+    }
+
+    this.loadMessages(true);
+  }
+
+  leaveReportedView() {
+    this.isReportedView = false;
+    this.reportedToggle.classList.remove("active");
+  }
+
   // ========== SEARCH & FILTERS ==========
   async performSearch() {
     const query = this.searchInput.value.trim();
@@ -760,6 +969,7 @@ class BegooYar {
     }
 
     this.leaveSharedView();
+    this.leaveReportedView();
     this.isSearching = true;
     this.currentSearchTerm = query;
 
@@ -795,6 +1005,7 @@ class BegooYar {
     }
 
     this.leaveSharedView();
+    this.leaveReportedView();
     this.isSearching = false;
     this.currentSearchTerm = "";
     this.searchInput.value = "";
@@ -844,7 +1055,9 @@ class BegooYar {
   }
 
   updateFeedStatus(count) {
-    const targetText = this.isSearching
+    const targetText = this.isReportedView
+      ? `${count} پیام گزارش شده`
+      : this.isSearching
       ? `${count} پیام پیدا شد`
       : this.isFilteringByDate
       ? `${count} پیام در این تاریخ`
@@ -861,12 +1074,21 @@ class BegooYar {
 
   showEmptyState() {
     const isFresh =
-      !this.sharedId && !this.isSearching && !this.isFilteringByDate;
+      !this.sharedId &&
+      !this.isSearching &&
+      !this.isFilteringByDate &&
+      !this.isReportedView;
 
     this.updateFeedStatus(0);
     this.feed.innerHTML = `
       <div class="empty-state">
-          <h3>${isFresh ? "هنوز پیامی نیست" : "همچین پیامی نیست"}</h3>
+          <h3>${
+            this.isReportedView
+              ? "گزارشی نیست"
+              : isFresh
+              ? "هنوز پیامی نیست"
+              : "همچین پیامی نیست"
+          }</h3>
           <p>${
             isFresh ? "اولین نفر تو باش..." : "دنبال یه چیزِ دیگه باش..."
           }</p>

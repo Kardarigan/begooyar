@@ -36,9 +36,16 @@
             <div class="logo">
               <h1>بگویار</h1>
             </div>
-            <button id="themeToggle" class="control-btn" title="Toggle theme">
-              <span></span>
-            </button>
+            <div class="header-actions">
+              <button id="logoutBtn" class="control-btn" title="خروج" hidden>
+                <svg class="icon-regular" viewBox="0 0 24 24">
+                  <path d="M9 4H5v16h4M15 8l4 4-4 4M19 12H9" />
+                </svg>
+              </button>
+              <button id="themeToggle" class="control-btn" title="Toggle theme">
+                <span></span>
+              </button>
+            </div>
           </header>
 
           <!-- Post Box -->
@@ -117,6 +124,18 @@
                   <path d="M6 6l12 12M18 6L6 18" />
                 </svg>
               </button>
+
+              <!-- Reported Filter -->
+              <button
+                id="reportedToggle"
+                class="control-btn"
+                title="گزارش شده ها"
+                hidden
+              >
+                <svg class="icon-regular" viewBox="0 0 24 24">
+                  <path d="M5 21V4h11l-2 4 2 4H5" />
+                </svg>
+              </button>
             </div>
           </div>
           <div id="feed"></div>
@@ -125,6 +144,27 @@
           </nav>
         </section>
       </main>
+    </div>
+
+    <!-- Admin Login -->
+    <div class="admin-login" id="adminLogin" hidden>
+      <form class="post-box" id="adminForm">
+        <div class="post-header">
+          <h2>ورود مدیر</h2>
+          <a href="/">بازگشت</a>
+        </div>
+        <div class="post-footer">
+          <input
+            type="password"
+            id="adminKeyInput"
+            class="reply-author-input"
+            placeholder="کلید مدیریت"
+            autocomplete="current-password"
+            required
+          />
+          <button class="send-btn">ورود</button>
+        </div>
+      </form>
     </div>
 
     <!-- Footer -->
