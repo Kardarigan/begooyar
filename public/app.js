@@ -154,7 +154,7 @@ class BegooYar {
     });
     this.logoutBtn.addEventListener("click", () => this.logout());
     this.reportedToggle.addEventListener("click", () =>
-      this.toggleReportedView()
+      this.toggleReportedView(),
     );
 
     // Load More
@@ -177,7 +177,7 @@ class BegooYar {
     // Infinitie scroll
     window.addEventListener(
       "scroll",
-      this.debounce(() => this.checkInfiniteScroll(), 150)
+      this.debounce(() => this.checkInfiniteScroll(), 150),
     );
   }
 
@@ -213,7 +213,7 @@ class BegooYar {
     this.updateFavicon(newTheme);
     localStorage.setItem("begooyar-theme", newTheme);
     this.showToast(
-      newTheme === "light" ? "تم روشن فعال شد" : "تم تاریک فعال شد"
+      newTheme === "light" ? "تم روشن فعال شد" : "تم تاریک فعال شد",
     );
   }
 
@@ -304,11 +304,11 @@ class BegooYar {
         url = `${this.apiBase}/api/admin/reported?offset=${this.currentOffset}&limit=${this.limit}`;
       } else if (this.sharedId) {
         url = `${this.apiBase}/api/message?id=${encodeURIComponent(
-          this.sharedId
+          this.sharedId,
         )}`;
       } else if (this.isSearching) {
         url = `${this.apiBase}/api/search?q=${encodeURIComponent(
-          this.currentSearchTerm
+          this.currentSearchTerm,
         )}&offset=${this.currentOffset}&limit=${this.limit}`;
       } else if (this.isFilteringByDate) {
         url = `${this.apiBase}/api/date?${this.getDayRange()}&offset=${
@@ -407,7 +407,7 @@ class BegooYar {
                 <path d="M12 4.5C7 4.5 2.7 7.6 1 12c1.7 4.4 6 7.5 11 7.5s9.3-3.1 11-7.5c-1.7-4.4-6-7.5-11-7.5zm0 12.5a5 5 0 110-10 5 5 0 010 10zm0-8a3 3 0 100 6 3 3 0 000-6z"/>
               </svg>
               <small class="view-count" style="min-width: 1.5rem; display: inline-block;">${this.formatCount(
-                message.views || 0
+                message.views || 0,
               )}</small>
             </span>
             <span>
@@ -415,7 +415,7 @@ class BegooYar {
                 <path d="M12 4c-4.97 0-9 3.36-9 7.5 0 2.27 1.23 4.3 3.2 5.67L5 21l4.24-2.12c.88.2 1.8.32 2.76.32 4.97 0 9-3.36 9-7.5S16.97 4 12 4z"/>
               </svg>
               <small class="reply-count" style="min-width: 1.5rem; display: inline-block;">${this.formatCount(
-                message.replies ? message.replies.length : 0
+                message.replies ? message.replies.length : 0,
               )}</small>
             </span>
           </div>
@@ -613,7 +613,7 @@ class BegooYar {
       isReported
         ? `<button class="admin-btn" data-admin="dismiss" data-id="${id}">نگه دار</button>`
         : ""
-    }<button class="admin-btn danger" data-admin="delete" data-id="${id}">حذف</button>`;
+    }<button class="admin-btn danger" data-admin="delete" data-id="${id}">پاک</button>`;
 
     return `
       <div class="reply-card${isReported ? " reported" : ""}">
@@ -625,7 +625,7 @@ class BegooYar {
           <div class="reply-tools">
             ${this.isAdmin ? adminButtons : reportButton}
             <button class="copy-reply-btn allunset" data-copy-text="${this.escapeHtml(
-              reply.text
+              reply.text,
             ).replace(/"/g, "&quot;")}">
               <svg class="icon-solid" viewBox="0 0 24 24">
                 <rect x="4" y="4" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2" />
@@ -728,7 +728,7 @@ class BegooYar {
 
       // Find the card and update it without full reload
       const card = document.querySelector(
-        `.message-card[data-id="${messageId}"]`
+        `.message-card[data-id="${messageId}"]`,
       );
       if (card) {
         // Create new reply element
@@ -850,10 +850,10 @@ class BegooYar {
 
   createBadgesHtml(item) {
     const badges = [];
-    if (item.pinned) badges.push('<span class="badge">سنجاق شده</span>');
+    if (item.pinned) badges.push('<span class="badge">پین شده</span>');
     if (item.reports > 0) {
       badges.push(
-        `<span class="badge danger report-badge">${item.reports} گزارش</span>`
+        `<span class="badge danger report-badge">${item.reports} گزارش</span>`,
       );
     }
 
@@ -868,21 +868,21 @@ class BegooYar {
     return `
       <div class="admin-actions">
         <button class="admin-btn" data-admin="pin" data-id="${id}" data-pinned="${Boolean(
-      message.pinned
-    )}">${message.pinned ? "برداشتن سنجاق" : "سنجاق"}</button>
+          message.pinned,
+        )}">${message.pinned ? "برداشتن پین" : "پین"}</button>
         ${
           message.reports > 0
             ? `<button class="admin-btn" data-admin="dismiss" data-id="${id}">نگه دار</button>`
             : ""
         }
-        <button class="admin-btn danger" data-admin="delete" data-id="${id}">حذف</button>
+        <button class="admin-btn danger" data-admin="delete" data-id="${id}">پاک</button>
       </div>
     `;
   }
 
   async runAdminAction(button) {
     const { admin: action, id, pinned } = button.dataset;
-    if (action === "delete" && !window.confirm("برای همیشه حذف بشه؟")) return;
+    if (action === "delete" && !window.confirm("برای همیشه پاک بشه؟")) return;
 
     try {
       const response = await fetch(`${this.apiBase}/api/admin/${action}`, {
@@ -1058,10 +1058,10 @@ class BegooYar {
     const targetText = this.isReportedView
       ? `${count} پیام گزارش شده`
       : this.isSearching
-      ? `${count} پیام پیدا شد`
-      : this.isFilteringByDate
-      ? `${count} پیام در این تاریخ`
-      : `${count} پیام بارگذاری شده`;
+        ? `${count} پیام پیدا شد`
+        : this.isFilteringByDate
+          ? `${count} پیام در این تاریخ`
+          : `${count} پیام بارگذاری شده`;
 
     // A bit of transition
     this.feedStatus.style.opacity = "0";
@@ -1086,8 +1086,8 @@ class BegooYar {
             this.isReportedView
               ? "گزارشی نیست"
               : isFresh
-              ? "هنوز پیامی نیست"
-              : "همچین پیامی نیست"
+                ? "هنوز پیامی نیست"
+                : "همچین پیامی نیست"
           }</h3>
           <p>${
             isFresh ? "اولین نفر تو باش..." : "دنبال یه چیزِ دیگه باش..."
@@ -1161,7 +1161,7 @@ class BegooYar {
       <div class="skeleton-line"></div>
       <div class="skeleton-line"></div>
     </div>
-  `
+  `,
       )
       .join("");
     this.feed.innerHTML = skeletonHTML;
