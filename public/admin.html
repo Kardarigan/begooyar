@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="fa">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+
+    <title>مدیریت بگویار</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="theme-light" dir="rtl">
+    <div class="app-layout">
+      <main class="main-content">
+        <!-- Login -->
+        <article class="post-box">
+          <div class="post-header">
+            <h2>مدیریت</h2>
+          </div>
+          <form class="post-footer" id="loginForm">
+            <input
+              type="password"
+              id="authorInput"
+              placeholder="کلید مدیریت"
+              required
+            />
+            <button class="send-btn">ورود</button>
+          </form>
+        </article>
+
+        <!-- Delete by link -->
+        <article class="post-box">
+          <form class="post-footer" id="deleteForm">
+            <input
+              type="text"
+              id="searchInput"
+              placeholder="لینک پیام"
+              required
+            />
+            <button class="send-btn">حذف</button>
+          </form>
+        </article>
+
+        <!-- Reports -->
+        <section class="feed-container" id="reports"></section>
+      </main>
+    </div>
+
+    <script src="admin.js"></script>
+  </body>
+</html>
