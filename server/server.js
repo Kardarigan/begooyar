@@ -11,6 +11,7 @@ const SEED_FILE = path.join(__dirname, "messages.json");
 const FORBIDDEN_FILE = path.join(__dirname, "forbidden.json");
 const PUBLIC_DIR = path.join(__dirname, "../public");
 const MAX_BODY_SIZE = 16 * 1024;
+const ADMIN_KEY = process.env.ADMIN_KEY || "";
 
 const CONTENT_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -87,6 +88,15 @@ function cleanRateLimit() {
 }
 
 setInterval(cleanRateLimit, RATE_LIMIT_WINDOW).unref();
+
+function hash(value) {
+  return crypto.createHash("sha256").update(value).digest();
+}
+
+function isAdmin(req) {
+  const key = (req.headers.authorization || "").replace(/^Bearer /, "");
+  return ADMIN_KEY !== "" && crypto.timingSafeEqual(hash(key), hash(ADMIN_KEY));
+}
 
 // ============ HTTP HELPERS ============
 
@@ -210,6 +220,12 @@ async function handleRequest(req, res) {
     // API endpoints
     if (route === "GET /api/messages") {
       await handleGetMessages(res, searchParams);
+    } else if (route === "GET /api/message") {
+      sendJson(res, 200, await db.getMessage(searchParams.get("id") || ""));
+    } else if (route === "POST /api/report") {
+      await handleReport(req, res, clientIP);
+    } else if (pathname.startsWith("/api/admin/")) {
+      await handleAdmin(req, res, route, clientIP);
     } else if (route === "POST /api/message") {
       await handlePostMessage(req, res, clientIP);
     } else if (route === "POST /api/reply") {
@@ -335,15 +351,26 @@ async function handleSearch(res, params) {
 }
 
 async function handleDateFilter(res, params) {
-  const dateStr = params.get("day") || "";
+  // The browser sends where the chosen day starts and ends
+  const from = new Date(params.get("from") || "");
+  const to = new Date(params.get("to") || "");
   const { offset, limit } = getPagination(params);
 
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+  if (isNaN(from) || isNaN(to)) {
     sendJson(res, 400, { error: "Date is required" });
     return;
   }
 
-  sendJson(res, 200, await db.getMessagesByDate(dateStr, offset, limit));
+  sendJson(
+    res,
+    200,
+    await db.getMessagesByDate(
+      from.toISOString(),
+      to.toISOString(),
+      offset,
+      limit
+    )
+  );
 }
 
 async function handleIncrementView(req, res) {
@@ -357,6 +384,55 @@ async function handleIncrementView(req, res) {
   } catch (error) {
     res.writeHead(400);
     res.end();
+  }
+}
+
+// ============ MODERATION HANDLERS ============
+
+async function readId(req) {
+  try {
+    const { id } = await readJsonBody(req);
+    return typeof id === "string" ? id : "";
+  } catch (error) {
+    return "";
+  }
+}
+
+async function handleReport(req, res, clientIP) {
+  const id = await readId(req);
+
+  if (!checkRateLimit(`report:${clientIP}`)) {
+    sendJson(res, 429, { error: "یکم صبر کن." });
+    return;
+  }
+
+  const reporter = hash(`${ADMIN_KEY}:${clientIP}`).toString("hex");
+
+  if (!(await db.addReport(id, reporter))) {
+    sendJson(res, 404, { error: "پیام پیدا نشد" });
+    return;
+  }
+
+  sendJson(res, 201, { ok: true });
+}
+
+async function handleAdmin(req, res, route, clientIP) {
+  if (!isAdmin(req)) {
+    const allowed = checkRateLimit(`admin:${clientIP}`);
+    sendJson(res, allowed ? 401 : 429, { error: "Unauthorized" });
+    return;
+  }
+
+  if (route === "GET /api/admin/reports") {
+    sendJson(res, 200, await db.getReports());
+  } else if (route === "POST /api/admin/delete") {
+    const deleted = await db.deleteItem(await readId(req));
+    sendJson(res, deleted ? 200 : 404, { ok: deleted });
+  } else if (route === "POST /api/admin/dismiss") {
+    await db.dismissReports(await readId(req));
+    sendJson(res, 200, { ok: true });
+  } else {
+    sendJson(res, 404, { error: "Not found" });
   }
 }
 

@@ -56,10 +56,16 @@ class SqliteDatabase {
           author    TEXT NOT NULL,
           timestamp TEXT NOT NULL
         )`,
+        `CREATE TABLE IF NOT EXISTS reports (
+          itemId    TEXT NOT NULL,
+          reporter  TEXT NOT NULL,
+          timestamp TEXT NOT NULL,
+          PRIMARY KEY (itemId, reporter)
+        )`,
         "CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp)",
         "CREATE INDEX IF NOT EXISTS idx_replies_message ON replies(messageId)",
       ],
-      "write",
+      "write"
     );
   }
 
@@ -70,7 +76,7 @@ class SqliteDatabase {
     }
 
     const { messages = [] } = JSON.parse(
-      fs.readFileSync(this.seedPath, "utf8"),
+      fs.readFileSync(this.seedPath, "utf8")
     );
 
     const statements = [];
@@ -96,7 +102,7 @@ class SqliteDatabase {
 
   async countMessages() {
     const result = await this.client.execute(
-      "SELECT COUNT(*) AS total FROM messages",
+      "SELECT COUNT(*) AS total FROM messages"
     );
     return result.rows[0].total;
   }
@@ -115,7 +121,7 @@ class SqliteDatabase {
       `SELECT id, messageId, text, author, timestamp FROM replies
        WHERE messageId IN (${placeholders})
        ORDER BY timestamp, rowid`,
-      messages.map((msg) => msg.id),
+      messages.map((msg) => msg.id)
     );
 
     return messages.map((msg) => ({
@@ -137,8 +143,17 @@ class SqliteDatabase {
   async getMessages(offset = 0, limit = 20) {
     const { rows } = await this.query(
       "SELECT * FROM messages ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
-      [limit, offset],
+      [limit, offset]
     );
+
+    return this.withReplies(rows);
+  }
+
+  // Get a single message
+  async getMessage(id) {
+    const { rows } = await this.query("SELECT * FROM messages WHERE id = ?", [
+      id,
+    ]);
 
     return this.withReplies(rows);
   }
@@ -153,21 +168,21 @@ class SqliteDatabase {
        WHERE text LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\'
        ORDER BY timestamp DESC, id DESC
        LIMIT ? OFFSET ?`,
-      [searchTerm, searchTerm, limit, offset],
+      [searchTerm, searchTerm, limit, offset]
     );
 
     return this.withReplies(rows);
   }
 
   // Get messages by date
-  async getMessagesByDate(dateStr, offset = 0, limit = 50) {
+  async getMessagesByDate(from, to, offset = 0, limit = 50) {
     // Sort by newest first
     const { rows } = await this.query(
       `SELECT * FROM messages
        WHERE timestamp >= ? AND timestamp < ?
        ORDER BY timestamp DESC, id DESC
        LIMIT ? OFFSET ?`,
-      [`${dateStr}T`, `${dateStr}U`, limit, offset],
+      [from, to, limit, offset]
     );
 
     return this.withReplies(rows);
@@ -186,7 +201,7 @@ class SqliteDatabase {
 
     await this.query(
       "INSERT INTO messages (id, text, author, timestamp) VALUES (?, ?, ?, ?)",
-      [newMessage.id, newMessage.text, newMessage.author, newMessage.timestamp],
+      [newMessage.id, newMessage.text, newMessage.author, newMessage.timestamp]
     );
 
     return newMessage;
@@ -212,7 +227,7 @@ class SqliteDatabase {
         newReply.text,
         newReply.author,
         newReply.timestamp,
-      ],
+      ]
     );
 
     return newReply;
@@ -222,10 +237,72 @@ class SqliteDatabase {
   async incrementViews(messageId) {
     const result = await this.query(
       "UPDATE messages SET views = views + 1 WHERE id = ?",
-      [messageId],
+      [messageId]
     );
 
     return result.rowsAffected > 0;
+  }
+
+  // ============ MODERATION METHODS ============
+
+  // Save one report per visitor
+  async addReport(itemId, reporter) {
+    const { rows } = await this.query(
+      "SELECT id FROM messages WHERE id = ? UNION SELECT id FROM replies WHERE id = ?",
+      [itemId, itemId]
+    );
+    if (rows.length === 0) return false;
+
+    await this.query(
+      "INSERT OR IGNORE INTO reports (itemId, reporter, timestamp) VALUES (?, ?, ?)",
+      [itemId, reporter, new Date().toISOString()]
+    );
+
+    return true;
+  }
+
+  // Most reported first
+  async getReports() {
+    const { rows } = await this.query(
+      `SELECT items.id, items.type, items.text, items.author,
+              COUNT(*) AS total
+       FROM reports
+       JOIN (
+         SELECT id, 'message' AS type, text, author FROM messages
+         UNION ALL
+         SELECT id, 'reply' AS type, text, author FROM replies
+       ) AS items ON items.id = reports.itemId
+       GROUP BY items.id, items.type, items.text, items.author
+       ORDER BY total DESC, MAX(reports.timestamp) DESC
+       LIMIT 100`
+    );
+
+    return rows;
+  }
+
+  async dismissReports(itemId) {
+    await this.query("DELETE FROM reports WHERE itemId = ?", [itemId]);
+  }
+
+  // Delete a message with its replies, or a single reply
+  async deleteItem(id) {
+    await this.init();
+    const results = await this.client.batch(
+      [
+        {
+          sql: "DELETE FROM reports WHERE itemId = ? OR itemId IN (SELECT id FROM replies WHERE messageId = ?)",
+          args: [id, id],
+        },
+        {
+          sql: "DELETE FROM replies WHERE id = ? OR messageId = ?",
+          args: [id, id],
+        },
+        { sql: "DELETE FROM messages WHERE id = ?", args: [id] },
+      ],
+      "write"
+    );
+
+    return results[1].rowsAffected + results[2].rowsAffected > 0;
   }
 
   // ============ UTILITY METHODS ============
@@ -244,7 +321,7 @@ class SqliteDatabase {
          COALESCE(SUM(views), 0) AS totalViews,
          COUNT(DISTINCT author) AS uniqueAuthors,
          (SELECT COUNT(*) FROM replies) AS totalReplies
-       FROM messages`,
+       FROM messages`
     );
 
     return rows[0];
